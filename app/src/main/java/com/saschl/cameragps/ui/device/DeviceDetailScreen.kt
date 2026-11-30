@@ -106,9 +106,10 @@ fun DeviceDetailScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val wifiRemote = AppServices.from(context).wifiRemote
     var wifiRemoteOpen by rememberSaveable(device.address) { mutableStateOf(false) }
-    if (wifiRemoteOpen) {
-        AndroidWifiRemoteScreen(device.address, onClose = { wifiRemoteOpen = false })
+    if (wifiRemoteOpen && wifiRemote != null) {
+        AndroidWifiRemoteScreen(device.address, wifiRemote, onClose = { wifiRemoteOpen = false })
         return
     }
 
@@ -160,6 +161,7 @@ fun DeviceDetailScreen(
         BackHandler { onClose() }
 
         DeviceDetailContent(
+            wifiRemoteAvailable = wifiRemote != null,
             onWifiRemote = { wifiRemoteOpen = true },
             viewModel = viewModel,
             deviceId = device.address,
@@ -197,7 +199,7 @@ fun DeviceDetailScreen(
             },
             onDeviceEnabledChanged = { enabled ->
                 if (!enabled) {
-                    AppServices.from(context).wifiRemote.disconnect(device.address)
+                    wifiRemote?.disconnect(device.address)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                         deviceManager.stopObservingDevicePresence(
                             ObservingDevicePresenceRequest.Builder()

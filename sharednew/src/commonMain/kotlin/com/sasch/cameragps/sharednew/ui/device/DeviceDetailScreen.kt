@@ -88,6 +88,7 @@ fun DeviceDetailContent(
     onDeviceEnabledChanged: ((Boolean) -> Unit)? = null,
     onPresentSystemRename: (() -> Unit)? = null,
     renameEnabled: Boolean = true,
+    wifiRemoteAvailable: Boolean = true,
     onWifiRemote: (() -> Unit)? = null,
 ) {
     val state = viewModel.uiState.collectAsState().value
@@ -121,7 +122,7 @@ fun DeviceDetailContent(
                 item {
                     Button(
                         onClick = onWifiRemote,
-                        enabled = state.isDeviceEnabled && !bulb.active,
+                        enabled = wifiRemoteAvailable && state.isDeviceEnabled && !bulb.active,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp),
                         shape = MaterialTheme.shapes.large,
                         contentPadding = PaddingValues(20.dp),

@@ -27,9 +27,9 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sasch.cameragps.sharednew.remote.wifi.WifiPhotoDownload
+import com.sasch.cameragps.sharednew.remote.wifi.WifiRemoteController
 import com.sasch.cameragps.sharednew.ui.remote.WifiRemoteScreen
 import com.sasch.cameragps.sharednew.ui.remote.WifiRemoteViewModel
-import com.saschl.cameragps.AppServices
 import com.saschl.cameragps.utils.PreferencesManager
 
 private class PendingPhotoDownloads : ViewModel() {
@@ -37,11 +37,10 @@ private class PendingPhotoDownloads : ViewModel() {
 }
 
 @Composable
-fun AndroidWifiRemoteScreen(identifier: String, onClose: () -> Unit) {
+fun AndroidWifiRemoteScreen(identifier: String, controller: WifiRemoteController, onClose: () -> Unit) {
     val context = LocalContext.current
     val activity = remember(context) { context.activity() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val controller = AppServices.from(context).wifiRemote
     val owner by controller.owner.collectAsState()
     KeepScreenOnWhileRemoteActive(owner.equals(identifier, ignoreCase = true))
     val model: WifiRemoteViewModel = viewModel(key = "wifi-remote-${identifier.uppercase()}") {

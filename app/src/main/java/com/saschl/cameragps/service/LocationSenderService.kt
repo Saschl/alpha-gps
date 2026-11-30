@@ -130,7 +130,7 @@ class LocationSenderService : LifecycleService() {
             Timber.e(e, "Failed to unregister Bluetooth state receiver")
         }
         if (hasForegroundSession) {
-            com.saschl.cameragps.AppServices.from(this).wifiRemote.disconnect()
+            com.saschl.cameragps.AppServices.from(this).wifiRemote?.disconnect()
             orchestrator.shutdownAll()
             transport.disconnectAll()
         }

@@ -2,6 +2,7 @@ package com.saschl.cameragps
 
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.pm.PackageManager
 import androidx.core.content.getSystemService
 import com.sasch.cameragps.sharednew.bluetooth.session.CameraSessionOrchestrator
 import com.sasch.cameragps.sharednew.bluetooth.session.OrchestratorEvent
@@ -63,7 +64,9 @@ class AppServices(context: Context) {
      * with the same device clears the source and re-arms the dialog.
      */
     private val _pairingFailedDevice = MutableStateFlow<String?>(null)
-    val wifiRemote = createAndroidWifiRemoteController(appContext, scope, orchestrator)
+    val wifiRemote = if (appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)) {
+        createAndroidWifiRemoteController(appContext, scope, orchestrator)
+    } else null
     val pairingFailedDevice: StateFlow<String?> = _pairingFailedDevice
 
     init {
