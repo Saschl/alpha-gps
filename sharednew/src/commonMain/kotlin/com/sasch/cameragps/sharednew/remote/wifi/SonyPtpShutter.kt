@@ -82,7 +82,8 @@ internal class SonyPtpShutter(
                     if (bulb?.stopRequested == true) return@attempt SonyPtpCaptureResult.StoppedBeforeExposure
                     captureEvent = events?.let { monitor ->
                         async(start = CoroutineStart.UNDISPATCHED) {
-                            monitor.awaitCapture(if (bulb == null) 20_000 else (bulb.seconds * 2L + 30) * 1000)
+                            if (bulb == null) monitor.awaitCapture()
+                            else monitor.awaitCapture((bulb.seconds * 2L + 30) * 1000)
                         }
                     }
                     fullMayBePressed = true

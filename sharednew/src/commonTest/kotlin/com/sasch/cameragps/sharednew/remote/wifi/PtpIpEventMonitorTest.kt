@@ -41,6 +41,14 @@ class PtpIpEventMonitorTest : WifiLoggingTest() {
     }
 
     @Test
+    fun missingCaptureConfirmationTimesOutAfterThirtyFiveSeconds() = runTest {
+        val monitor = PtpIpEventMonitor(TestEventConnection(), backgroundScope)
+        assertFalse(monitor.awaitCapture())
+        assertEquals(35_000L, testScheduler.currentTime)
+        monitor.close()
+    }
+
+    @Test
     fun eventClosureReleasesCaptureWaiter() = runTest {
         val connection = TestEventConnection()
         val monitor = PtpIpEventMonitor(connection, backgroundScope)

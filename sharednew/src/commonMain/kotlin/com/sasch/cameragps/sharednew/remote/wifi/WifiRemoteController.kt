@@ -34,6 +34,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
+private val previewRetryDelays = listOf(
+    500.milliseconds, 1.seconds, 2.seconds, 4.seconds, 8.seconds, 15.seconds, 30.seconds
+)
+
 internal interface WifiRemoteConnection {
     val cameraName: String
     val canCapture: Boolean
@@ -602,7 +606,7 @@ class WifiRemoteController internal constructor(
                         confirmationTimer?.cancel()
                         if (exposure != null) {
                             previewJob?.cancelAndJoin()
-                            updateReady(id) { it.copy(hasLiveView = false, preview = WifiPreviewStatus.PausedForBulb) }
+                            updateReady(id) { it.copy(hasLiveView = false, preview = WifiPreviewStatus.Paused) }
                         }
                         val result = try {
                             if (exposure == null) opened.capture() else opened.captureBulb(exposure)
@@ -692,35 +696,50 @@ class WifiRemoteController internal constructor(
     private fun startPreview(id: String, connection: WifiRemoteConnection, parent: CoroutineScope) {
         updateReady(id) { it.copy(hasLiveView = false, preview = WifiPreviewStatus.Waiting) }
         previewJob = parent.launch {
-            var receivedFrame = false
-            log.d { "Wi-Fi live view starting" }
-            try {
-                connection.images.collect { image ->
-                    if (!receivedFrame) {
-                        log.i { "Wi-Fi live view first image ${image.width}x${image.height}" }
-                        receivedFrame = true
-                    }
-                    _image.value = image
-                    updateReady(id) {
-                        it.copy(
-                            hasLiveView = true,
-                            preview = WifiPreviewStatus.Streaming
-                        )
-                    }
-                }
-                updateReady(id) { it.copy(hasLiveView = false, preview = WifiPreviewStatus.Failed) }
-            } catch (cancelled: CancellationException) {
+            // Only recover an interrupted stream or a preview that overlapped a capture.
+            var nextRetry = previewRetryDelays.size
+            while (true) {
+                val hadFrames = collectPreview(id, connection)
                 currentCoroutineContext().ensureActive()
-                log.w { "Wi-Fi live view timed out: ${cancelled.message}" }
-                updateReady(id) { it.copy(hasLiveView = false, preview = WifiPreviewStatus.Failed) }
-            } catch (failure: Exception) {
-                log.w { "Wi-Fi live view failed: ${failure.message}" }
-                updateReady(id) { it.copy(hasLiveView = false, preview = WifiPreviewStatus.Failed) }
-            } finally {
-                log.i { "Wi-Fi live view stopped; receivedFrame=$receivedFrame" }
-                _image.value = null
+                if (hadFrames || registry.get(id)?.wifiRemote?.capture == WifiCaptureStatus.Shooting) {
+                    nextRetry = 0
+                }
+                val retryDelay = previewRetryDelays.getOrNull(nextRetry) ?: break
+                nextRetry++
+                updateReady(id) { it.copy(hasLiveView = false, preview = WifiPreviewStatus.Paused) }
+                delay(retryDelay)
+                sessions.first {
+                    val state = it[id]?.wifiRemote
+                    state?.phase == WifiRemotePhase.Ready && !state.photoBrowser.open &&
+                        state.capture != WifiCaptureStatus.Shooting
+                }
             }
+            updateReady(id) { it.copy(hasLiveView = false, preview = WifiPreviewStatus.Failed) }
         }
+    }
+
+    private suspend fun collectPreview(id: String, connection: WifiRemoteConnection): Boolean {
+        var receivedFrame = false
+        log.d { "Wi-Fi live view starting" }
+        try {
+            connection.images.collect { image ->
+                if (!receivedFrame) {
+                    log.i { "Wi-Fi live view first image ${image.width}x${image.height}" }
+                    receivedFrame = true
+                }
+                _image.value = image
+                updateReady(id) { it.copy(hasLiveView = true, preview = WifiPreviewStatus.Streaming) }
+            }
+        } catch (cancelled: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            log.w { "Wi-Fi live view timed out: ${cancelled.message}" }
+        } catch (failure: Exception) {
+            log.w { "Wi-Fi live view failed: ${failure.message}" }
+        } finally {
+            log.i { "Wi-Fi live view stopped; receivedFrame=$receivedFrame" }
+            _image.value = null
+        }
+        return receivedFrame
     }
 
     private fun updateReady(id: String, update: (WifiRemoteState) -> WifiRemoteState) {

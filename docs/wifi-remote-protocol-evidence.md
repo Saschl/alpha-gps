@@ -726,9 +726,10 @@ not a guarantee for every model advertising the shutter controls.
 Wi-Fi Bulb therefore holds S2 until the timer ends, then releases S2 and S1.
 Bluetooth uses the separately confirmed two-click behavior: one press/release to
 start, another press/release to stop. Neither path retries an ambiguous start.
-The shared timer UI distinguishes exposure from Wi-Fi processing. Processing gets
-its own timeout based on elapsed exposure plus 30 seconds, rather than consuming
-the ordinary 20-second capture timeout while the shutter is held.
+The shared timer UI distinguishes exposure from Wi-Fi processing. Bulb processing
+gets its own timeout based on elapsed exposure plus 30 seconds. Ordinary shots
+allow 35 seconds from the full-press request for capture confirmation, giving a
+30-second exposure five seconds for the camera to report completion.
 
 The initial app UI supports 1–3600 seconds, keeps the timer screen awake and
 requests an early stop when the screen is left or the app goes into the

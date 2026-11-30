@@ -35,6 +35,23 @@ class SonyPtpShutterTest : WifiLoggingTest() {
     )
 
     @Test
+    fun ordinaryCaptureAcceptsConfirmationAfterThirtySecondExposure() = runTest {
+        val transport = Transport()
+        val eventConnection = TestEventConnection()
+        val monitor = PtpIpEventMonitor(eventConnection, backgroundScope)
+        val queue = PtpIpCommandQueue(transport, backgroundScope)
+        val shutter = SonyPtpShutter(queue, ready(), monitor, halfPressHoldMs = 0)
+        (1..4).forEach(transport::response)
+        val result = async { shutter.captureStill() }
+        advanceTimeBy(34_000)
+        eventConnection.captured()
+        assertEquals(SonyPtpCaptureResult.CaptureEventObserved, result.await())
+        assertEquals(34_000L, testScheduler.currentTime)
+        queue.close()
+        monitor.close()
+    }
+
+    @Test
     fun bulbHoldsPastOrdinaryCaptureTimeoutThenWaitsForProcessing() = runTest {
         val transport = Transport()
         val eventConnection = TestEventConnection()
@@ -42,7 +59,7 @@ class SonyPtpShutterTest : WifiLoggingTest() {
         val queue = PtpIpCommandQueue(transport, backgroundScope)
         val shutter = SonyPtpShutter(queue, ready(), monitor)
         val states = mutableListOf<BulbTimerState>()
-        val bulb = BulbExposure(30, states::add, testScheduler.timeSource)
+        val bulb = BulbExposure(45, states::add, testScheduler.timeSource)
         (1..4).forEach(transport::response)
         val result = async { shutter.captureStill(bulb) }
         runCurrent()
@@ -51,7 +68,7 @@ class SonyPtpShutterTest : WifiLoggingTest() {
         assertEquals(
             listOf(2, 2),
             transport.sent.filter { it.type == 12 }.map { it.body[4].toInt() })
-        advanceTimeBy(30_000)
+        advanceTimeBy(45_000)
         runCurrent()
         assertEquals(
             listOf(2, 2, 1, 1),

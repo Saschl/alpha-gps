@@ -23,6 +23,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -158,7 +159,7 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
         var captures = 0
         var shutdownEnabled = false
         var previewStarts = 0
-        val liveFrames = Channel<ImageBitmap>(Channel.CONFLATED)
+        var liveFrames = Channel<ImageBitmap>(Channel.CONFLATED)
         override val images: Flow<ImageBitmap> = flow {
             previewStarts++
             try {
@@ -962,6 +963,92 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
     }
 
     @Test
+    fun fourSecondCaptureResumesInterruptedLiveViewOnTheSameSession() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection()
+        var opens = 0
+        val controller = WifiRemoteController(backgroundScope, registry, { _, _ -> opens++; connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        connection.liveFrames.send(PreviewBitmap())
+        runCurrent()
+        assertEquals(WifiPreviewStatus.Streaming, registry.get("camera")!!.wifiRemote.preview)
+
+        assertTrue(controller.capture("camera"))
+        connection.liveFrames.close()
+        connection.liveFrames = Channel(Channel.CONFLATED)
+        runCurrent()
+        advanceTimeBy(4.seconds)
+        assertEquals(WifiPreviewStatus.Paused, registry.get("camera")!!.wifiRemote.preview)
+        assertNull(controller.image.value)
+        assertEquals(1, connection.previewStarts)
+
+        connection.result.complete(WifiCaptureStatus.Captured)
+        val freshFrame = PreviewBitmap()
+        connection.liveFrames.send(freshFrame)
+        runCurrent()
+        assertSame(freshFrame, controller.image.value)
+        assertEquals(WifiPreviewStatus.Streaming, registry.get("camera")!!.wifiRemote.preview)
+        assertEquals(2, connection.previewStarts)
+        assertEquals(1, connection.captures)
+        assertEquals(1, opens)
+        controller.closeAndJoin()
+    }
+
+    @Test
+    fun frameTimeoutAfterCaptureConfirmationRecoversWhenCameraIsReady() = runTest {
+        val registry = CameraSessionRegistry()
+        val camera = Connection()
+        var attempts = 0
+        val connection = object : WifiRemoteConnection by camera {
+            override val images = flow {
+                when (++attempts) {
+                    1 -> {
+                        emit(PreviewBitmap())
+                        withTimeout(10.seconds) { awaitCancellation() }
+                    }
+                    2 -> throw SonyLiveViewHttpStatus(503)
+                    else -> emitAll(camera.images)
+                }
+            }
+        }
+        val controller = WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        runCurrent()
+        assertTrue(controller.capture("camera"))
+        advanceTimeBy(4.seconds)
+        camera.result.complete(WifiCaptureStatus.Captured)
+        runCurrent()
+        advanceTimeBy(6.seconds)
+        runCurrent()
+        assertEquals(WifiPreviewStatus.Paused, registry.get("camera")!!.wifiRemote.preview)
+        val freshFrame = PreviewBitmap()
+        camera.liveFrames.send(freshFrame)
+        advanceTimeBy(3.seconds)
+        assertSame(freshFrame, controller.image.value)
+        assertEquals(3, attempts)
+        assertEquals(1, camera.captures)
+        controller.closeAndJoin()
+    }
+
+    @Test
+    fun disconnectWhilePreviewWaitsForCaptureCancelsRecovery() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection()
+        val controller = WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        connection.liveFrames.send(PreviewBitmap())
+        runCurrent()
+        assertTrue(controller.capture("camera"))
+        connection.liveFrames.close()
+        advanceTimeBy(4.seconds)
+        assertEquals(WifiPreviewStatus.Paused, registry.get("camera")!!.wifiRemote.preview)
+        controller.closeAndJoin()
+        advanceTimeBy(60.seconds)
+        assertEquals(1, connection.previewStarts)
+        assertNull(controller.owner.value)
+    }
+
+    @Test
     fun timedBulbResumesLiveFramesOnTheSameConnectionAfterProcessing() = runTest {
         val registry = CameraSessionRegistry()
         val connection = Connection()
@@ -976,13 +1063,13 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
         assertTrue(controller.startBulbTimer("camera", 15))
         runCurrent()
         assertEquals(listOf("preview"), connection.cleanup)
-        assertEquals(WifiPreviewStatus.PausedForBulb, preview())
+        assertEquals(WifiPreviewStatus.Paused, preview())
         assertNull(controller.image.value)
         advanceTimeBy(15.seconds)
         runCurrent()
         assertEquals(BulbPhase.Processing, registry.get("camera")!!.bulbTimer.phase)
         advanceTimeBy(12.seconds)
-        assertEquals(WifiPreviewStatus.PausedForBulb, preview())
+        assertEquals(WifiPreviewStatus.Paused, preview())
         assertEquals(1, connection.previewStarts)
 
         connection.result.complete(WifiCaptureStatus.Captured)
@@ -1159,10 +1246,15 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
         val controller =
             WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
         controller.connect("camera", "127.0.0.1")
+        connection.liveFrames.send(PreviewBitmap())
         runCurrent()
         controller.capture("camera")
         connection.result.complete(WifiCaptureStatus.Captured)
         runCurrent()
+        val nextFrame = PreviewBitmap()
+        connection.liveFrames.send(nextFrame)
+        runCurrent()
+        assertSame(nextFrame, controller.image.value)
         advanceTimeBy(2.seconds)
         assertEquals(WifiCaptureStatus.Captured, registry.get("camera")!!.wifiRemote.capture)
         advanceTimeBy(1.seconds)

@@ -63,7 +63,8 @@ internal class PtpIpEventMonitor(
         }
     }
 
-    suspend fun awaitCapture(timeoutMs: Long = 20_000): Boolean {
+    // Allow a 30-second shutter speed plus five seconds for camera confirmation.
+    suspend fun awaitCapture(timeoutMs: Long = 35_000): Boolean {
         if (closed.value) return false
         val result = withTimeoutOrNull(timeoutMs) {
             events.first { it is PtpIpEventSignal.Closed ||
