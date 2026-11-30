@@ -45,8 +45,8 @@ android {
         applicationId = "com.saschl.cameragps"
         minSdk = 26
         targetSdk = 37
-        versionCode = 175
-        versionName = "v1.7.5"
+        versionCode = 176
+        versionName = "v1.7.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
