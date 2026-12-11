@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pairing_preparation_step_ready">Laissez cet écran allumé, gardez la caméra proche, puis tapez Chercher une caméra.</string>
+    <string name="pairing_preparation_note">Autoriser seulement le bluetooth n'est pas suffisant. La caméra doit être en mode appairage pour que votre téléphine la trouve. Les noms du menu varient entre models de caméra.</string>
+    <string name="pairing_preparation_search">Chercher une caméra</string>
+    <string name="pairing_preparation_searching">En recherche d'une caméra…</string>
+    <string name="pairing_preparation_help">Besoin d'aide ?</string>
+    <string name="rename_camera_label">Nom de la caméra</string>
+    <string name="rename_camera_save">Sauvegarder</string>
+    <string name="rename_camera_hint">Ce nom est uniquement utilisé dans Alpha GPS.</string>
+    <string name="header_device_list">Mes Caméras</string>
+    <string name="scan_for_devices">Cliquez pour trouver et associer votre caméra</string>
+    <string name="permission_gps">Accéder à la localisation précise</string>
+    <string name="permission_background_gps">Autoriser l'accès à la localisation quand l'application est en arrière-plan</string>
+    <string name="permission_bluetooth">Autoriser l'application à établir des connections blutooth</string>
+    <string name="permission_notifications">Autoriser l'application à poster des notifications</string>
+    <string name="step1_title">Étape 1 : Localisation et Accès Bluetooth</string>
+    <string name="step1_missing">Permissions manquantes :</string>
+    <string name="step2_title">Étape 2 : Accès à la localisation en arrière plan</string>
+    <string name="step2_desc">Autorise la syncronisation GPS à votre caméra même quand l'application est en arrière-plan ou quand l'écran est en veille.</string>
+</resources>
