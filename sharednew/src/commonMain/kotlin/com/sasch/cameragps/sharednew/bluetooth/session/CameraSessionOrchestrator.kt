@@ -59,6 +59,7 @@ class CameraSessionOrchestrator(
     private val shouldRemainConnected: suspend (String) -> Boolean = { true },
     /** iOS: app-level transmission toggle for the location manager. */
     isTransmissionAllowed: () -> Boolean = { true },
+    private val protocolVersionFor: (String) -> Int? = { null },
 ) : CameraAutoCorrectionControls, ShutterControls {
     private val log = logging()
 
@@ -91,7 +92,9 @@ class CameraSessionOrchestrator(
     private val timeSync = CameraTimeSyncController(port, registry, scope)
     private val remoteControl: RemoteControlCoordinator = RemoteControlCoordinator(port, scope)
     private val sessionCoordinator =
-        BleSessionCoordinator(port, remoteControl, timeSync::synchronize)
+        BleSessionCoordinator(
+            port, remoteControl, timeSync::synchronize, ::writeLocationSetup, ::readLocationConfig,
+        )
 
     val locationManager = LocationTransmissionManager(
         source = locationSource,
@@ -137,8 +140,8 @@ class CameraSessionOrchestrator(
             transport.events.collect { event ->
                 // Completion matching must run before any other routing so the
                 // queue can release its lane for the next operation.
-                val completedOperation = queue.onTransportEvent(event)
-                handleTransportEvent(event, completedOperation)
+                queue.onTransportEvent(event)
+                handleTransportEvent(event)
             }
         }
         scope.launch {
@@ -237,7 +240,7 @@ class CameraSessionOrchestrator(
 
     // ---- Transport event routing ----
 
-    private fun handleTransportEvent(event: BleTransportEvent, completedOperation: BleOperation?) {
+    private fun handleTransportEvent(event: BleTransportEvent) {
         when (event) {
             is BleTransportEvent.Connected -> handleConnected(event.identifier)
 
@@ -255,24 +258,16 @@ class CameraSessionOrchestrator(
                         true
                     )
                 ) return
-                // DD30 is shared by lock acquisition and release. A release
-                // completion must not advance/restart the GPS-enable handshake.
-                val isLocationLockRelease = completedOperation is BleOperation.Write &&
-                        completedOperation.characteristicUuid.equals(
-                            SonyBluetoothConstants.CHARACTERISTIC_ENABLE_UNLOCK_GPS_COMMAND, true,
-                        ) && completedOperation.value.contentEquals(SonyBluetoothConstants.LOCATION_LOCK_RELEASE_COMMAND)
-                if (!isLocationLockRelease) handleWritten(event)
+                if (event.characteristicUuid.equals(
+                        SonyBluetoothConstants.CHARACTERISTIC_ENABLE_UNLOCK_GPS_COMMAND, true,
+                    ) || event.characteristicUuid.equals(
+                        SonyBluetoothConstants.CHARACTERISTIC_ENABLE_LOCK_GPS_COMMAND, true,
+                    )
+                ) return
+                handleWritten(event)
             }
 
-            is BleTransportEvent.CharacteristicRead -> {
-                if (event.characteristicUuid.equals(
-                        SonyBluetoothConstants.CHARACTERISTIC_READ_UUID,
-                        true
-                    )
-                ) handleRead(
-                    event
-                )
-            }
+            is BleTransportEvent.CharacteristicRead -> Unit // consumed by the queue
 
             is BleTransportEvent.SubscriptionChanged -> handleSubscriptionChanged(event)
 
@@ -324,11 +319,35 @@ class CameraSessionOrchestrator(
     private suspend fun runDiscoveryAndHandshake(id: String) {
         registry.updateIfPresent(id) { it.copy(phase = BleSessionPhase.DiscoveringServices) }
         when (queue.execute(id, BleOperation.DiscoverServices)) {
-            is BleOperationResult.Success -> sessionCoordinator.beginHandshake(id)
+            is BleOperationResult.Success -> sessionCoordinator.beginHandshake(id, protocolVersionFor(id))
             is BleOperationResult.Cancelled -> Unit // disconnected meanwhile
             else -> {
                 log.e { "Service discovery failed for $id" }
                 registry.updateIfPresent(id) { it.copy(phase = BleSessionPhase.Error) }
+            }
+        }
+    }
+
+    private fun writeLocationSetup(id: String, uuid: String, value: ByteArray) {
+        scope.launch {
+            val step = if (uuid == SonyBluetoothConstants.CHARACTERISTIC_ENABLE_UNLOCK_GPS_COMMAND) {
+                "DD30 location lock"
+            } else {
+                "DD31 location enable"
+            }
+            val result = queue.execute(id, BleOperation.Write(uuid, value))
+            when {
+                result is BleOperationResult.Success -> {
+                    resetPairingRetries(id)
+                    sessionCoordinator.onLocationSetupWriteSucceeded(id, uuid)
+                }
+                result is BleOperationResult.Cancelled -> Unit
+                result is BleOperationResult.Failure && result.status == BleOperationStatus.AuthError ->
+                    retryAfterAuthError(
+                        id,
+                        onExhausted = { sessionCoordinator.failLocationSetup(id, "$step authentication failed") },
+                    ) { writeLocationSetup(id, uuid, value) }
+                else -> sessionCoordinator.failLocationSetup(id, "$step failed ($result)")
             }
         }
     }
@@ -338,7 +357,7 @@ class CameraSessionOrchestrator(
         when (event.status) {
             BleOperationStatus.AuthError -> retryAfterAuthError(id) {
                 // Restart the handshake after pairing settles (previous iOS behavior)
-                sessionCoordinator.beginHandshake(id)
+                sessionCoordinator.beginHandshake(id, protocolVersionFor(id))
             }
 
             else -> {
@@ -352,32 +371,32 @@ class CameraSessionOrchestrator(
         }
     }
 
-    private fun handleRead(event: BleTransportEvent.CharacteristicRead) {
-        val id = event.identifier.uppercase()
-        when (event.status) {
-            BleOperationStatus.AuthError -> retryAfterAuthError(id) {
-                port.readCharacteristic(id, event.characteristicUuid)
-            }
-
-            BleOperationStatus.Failure -> {
-                val isConfigRead = event.characteristicUuid.equals(
-                    SonyBluetoothConstants.CHARACTERISTIC_READ_UUID,
-                    ignoreCase = true,
-                )
-                val session = registry.get(id)
-                if (isConfigRead && session != null && !session.hasRetriedConfigRead) {
-                    // One-shot retry for the intermittent GATT 133 read failure
-                    log.w { "Config read failed for $id, retrying once" }
-                    registry.updateIfPresent(id) { it.copy(hasRetriedConfigRead = true) }
-                    port.readCharacteristic(id, event.characteristicUuid)
-                } else {
-                    sessionCoordinator.onCharacteristicRead(id, event.value, false)
+    private fun readLocationConfig(id: String) {
+        scope.launch {
+            val result = queue.execute(id, BleOperation.Read(SonyBluetoothConstants.CHARACTERISTIC_READ_UUID))
+            when (result) {
+                is BleOperationResult.Success -> {
+                    resetPairingRetries(id)
+                    sessionCoordinator.onCharacteristicRead(id, result.value ?: byteArrayOf(), true)
                 }
-            }
-
-            BleOperationStatus.Success -> {
-                resetPairingRetries(id)
-                sessionCoordinator.onCharacteristicRead(id, event.value, true)
+                is BleOperationResult.Cancelled -> Unit
+                is BleOperationResult.Failure -> {
+                    val session = registry.get(id) ?: return@launch
+                    if (result.status == BleOperationStatus.AuthError) {
+                        retryAfterAuthError(
+                            id,
+                            onExhausted = { sessionCoordinator.failLocationSetup(id, "DD21 authentication failed") },
+                        ) { readLocationConfig(id) }
+                    } else if (!session.hasRetriedConfigRead) {
+                        // One retry for the intermittent GATT 133 read failure.
+                        log.w { "Config read failed for $id, retrying once" }
+                        registry.updateIfPresent(id) { it.copy(hasRetriedConfigRead = true) }
+                        readLocationConfig(id)
+                    } else {
+                        sessionCoordinator.failLocationSetup(id, "DD21 config read failed ($result)")
+                    }
+                }
+                else -> sessionCoordinator.failLocationSetup(id, "DD21 config read failed ($result)")
             }
         }
     }
@@ -402,12 +421,17 @@ class CameraSessionOrchestrator(
         }
     }
 
-    private fun retryAfterAuthError(identifier: String, retry: () -> Unit) {
+    private fun retryAfterAuthError(
+        identifier: String,
+        onExhausted: () -> Unit = {},
+        retry: () -> Unit,
+    ) {
         val session = registry.get(identifier) ?: return
         val attempts = session.pairingRetryCount + 1
         if (attempts > pairingPolicy.maxRetries) {
             log.e { "Pairing retries exhausted for $identifier" }
             _events.tryEmit(OrchestratorEvent.PairingFailed(identifier))
+            onExhausted()
             return
         }
         log.w { "Auth error for $identifier, retry $attempts/${pairingPolicy.maxRetries}" }

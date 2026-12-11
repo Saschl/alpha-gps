@@ -55,6 +55,17 @@ object PreferencesManager {
     fun getLastSeenReleaseVersion(context: Context): String? =
         getPreferences(context).getString("last_seen_release_version", null)
 
+    fun cameraProtocolVersion(context: Context, camera: String): Int? =
+        getPreferences(context).getInt("sony_protocol_version_${camera.uppercase()}", 0)
+            .takeIf { it != 0 }
+
+    fun setCameraProtocolVersion(context: Context, camera: String, version: Int?) {
+        val key = "sony_protocol_version_${camera.uppercase()}"
+        getPreferences(context).edit {
+            if (version == null) remove(key) else putInt(key, version)
+        }
+    }
+
     fun lastBulbSeconds(context: Context, camera: String): Int =
         getPreferences(context).getInt("bulb_seconds_${camera.uppercase()}", 60)
 

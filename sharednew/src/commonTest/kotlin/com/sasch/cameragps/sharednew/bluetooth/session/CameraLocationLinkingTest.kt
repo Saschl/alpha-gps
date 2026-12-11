@@ -4,6 +4,7 @@ import com.diamondedge.logging.FixedLogLevel
 import com.diamondedge.logging.KmLogging
 import com.diamondedge.logging.PlatformLogger
 import com.sasch.cameragps.sharednew.bluetooth.BleSessionPhase
+import com.sasch.cameragps.sharednew.bluetooth.SonyAdvertisement
 import com.sasch.cameragps.sharednew.bluetooth.location.GeoLocation
 import com.sasch.cameragps.sharednew.bluetooth.location.LocationSource
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperation
@@ -191,14 +192,13 @@ class CameraLocationLinkingTest {
     }
 
     @Test
-    fun subscribesBeforeTheUnchangedHandshakeAndSupportsCamerasWithoutDd01() = runTest {
+    fun subscribesBeforeLockingAndSupportsCamerasWithoutDd01() = runTest {
         for (hasStatus in listOf(true, false)) {
             val f = Fixture(backgroundScope)
             f.transport.hasLocationStatus = hasStatus
             f.connect("A")
             runCurrent()
             val setup = listOf(
-                BleOperation.Read(Sony.CHARACTERISTIC_READ_UUID),
                 BleOperation.Write(
                     Sony.CHARACTERISTIC_ENABLE_UNLOCK_GPS_COMMAND,
                     Sony.GPS_ENABLE_COMMAND
@@ -207,6 +207,7 @@ class CameraLocationLinkingTest {
                     Sony.CHARACTERISTIC_ENABLE_LOCK_GPS_COMMAND,
                     Sony.GPS_ENABLE_COMMAND
                 ),
+                BleOperation.Read(Sony.CHARACTERISTIC_READ_UUID),
             )
             val expected = if (hasStatus) {
                 listOf(
@@ -218,6 +219,64 @@ class CameraLocationLinkingTest {
             } else setup
             assertEquals(expected, f.transport.operations.map { it.second }.drop(1).dropLast(1))
             assertTrue(f.session("A").isLocationReady)
+            f.orchestrator.shutdownAll()
+        }
+    }
+
+    @Test
+    fun advertisedLegacyVersionSkipsLockWritesEvenWhenBothCharacteristicsExist() = runTest {
+        val f = Fixture(backgroundScope, SonyAdvertisement.LOCATION_WITHOUT_LOCK)
+        repeat(2) {
+            f.connect("A")
+            runCurrent()
+            assertTrue(f.session("A").isLocationReady)
+            assertTrue(f.transport.locationSetupWrites().isEmpty())
+            f.fix()
+            runCurrent()
+            assertTrue(f.transport.locationWrites().isNotEmpty())
+            f.transport.connected.remove("A")
+            f.transport.emit(BleTransportEvent.Disconnected("A", null))
+            runCurrent()
+            f.transport.operations.clear()
+        }
+    }
+
+    @Test
+    fun missingLockCharacteristicsUseFallbackOnlyWithoutAKnownLockingVersion() = runTest {
+        for (version in listOf(null, 0x6600, SonyAdvertisement.LOCATION_WITH_LOCK)) {
+            val f = Fixture(backgroundScope, version)
+            f.transport.hasLocationEnable = false
+            f.connect("A")
+            runCurrent()
+            assertEquals(version != SonyAdvertisement.LOCATION_WITH_LOCK, f.session("A").isLocationReady)
+            assertTrue(f.transport.locationSetupWrites().isEmpty())
+            f.orchestrator.shutdownAll()
+        }
+    }
+
+    @Test
+    fun failedLocationSetupReleasesOnlyAnAcquiredLock() = runTest {
+        for (rejectedStep in listOf(
+            Sony.CHARACTERISTIC_ENABLE_UNLOCK_GPS_COMMAND,
+            Sony.CHARACTERISTIC_ENABLE_LOCK_GPS_COMMAND,
+        )) {
+            val f = Fixture(backgroundScope, SonyAdvertisement.LOCATION_WITH_LOCK)
+            f.transport.rejectedLocationSetup = rejectedStep
+            f.connect("A")
+            runCurrent()
+            assertEquals(BleSessionPhase.Error, f.session("A").phase)
+            assertFalse(f.source.active)
+            val acquire = BleOperation.Write(Sony.CHARACTERISTIC_ENABLE_UNLOCK_GPS_COMMAND, Sony.GPS_ENABLE_COMMAND)
+            val expected = if (rejectedStep == Sony.CHARACTERISTIC_ENABLE_UNLOCK_GPS_COMMAND) {
+                listOf(acquire)
+            } else {
+                listOf(
+                    acquire,
+                    BleOperation.Write(rejectedStep, Sony.GPS_ENABLE_COMMAND),
+                    BleOperation.Write(Sony.CHARACTERISTIC_ENABLE_UNLOCK_GPS_COMMAND, Sony.LOCATION_LOCK_RELEASE_COMMAND),
+                )
+            }
+            assertEquals(expected, f.transport.locationSetupWrites())
             f.orchestrator.shutdownAll()
         }
     }
@@ -807,12 +866,13 @@ class CameraLocationLinkingTest {
         assertTrue(f.transport.remoteWrites().isEmpty())
     }
 
-    private class Fixture(scope: CoroutineScope) {
+    private class Fixture(scope: CoroutineScope, protocolVersion: Int? = null) {
         val source = FakeSource()
         val transport = FakeTransport()
         val dao = FakeDao()
         val orchestrator =
-            CameraSessionOrchestrator(transport, source, dao, scope).also { it.start() }
+            CameraSessionOrchestrator(transport, source, dao, scope, protocolVersionFor = { protocolVersion })
+                .also { it.start() }
 
         fun connect(id: String) {
             transport.connected.add(id)
@@ -872,6 +932,8 @@ class CameraLocationLinkingTest {
         var holdReads = false
         var holdLocationWrites = false
         var holdGpsUnlockWrites = false
+        var hasLocationEnable = true
+        var rejectedLocationSetup: String? = null
         var wifiMtu: Int? = null
         override fun wifiMtuRequest(identifier: String) = wifiMtu
         override fun initiateMtuRequest(identifier: String, mtu: Int): Boolean {
@@ -886,6 +948,13 @@ class CameraLocationLinkingTest {
             op is BleOperation.Write && op.characteristicUuid == Sony.CHARACTERISTIC_UUID
         }
 
+        fun locationSetupWrites() = operations.mapNotNull { (_, op) ->
+            (op as? BleOperation.Write)?.takeIf {
+                it.characteristicUuid == Sony.CHARACTERISTIC_ENABLE_UNLOCK_GPS_COMMAND ||
+                    it.characteristicUuid == Sony.CHARACTERISTIC_ENABLE_LOCK_GPS_COMMAND
+            }
+        }
+
         fun remoteWrites() = operations.filter { (_, op) ->
             op is BleOperation.Write && op.characteristicUuid == Sony.REMOTE_CHARACTERISTIC_UUID
         }
@@ -893,6 +962,7 @@ class CameraLocationLinkingTest {
         override fun isConnected(identifier: String) = identifier in connected
         override fun hasCharacteristic(identifier: String, characteristicUuid: String) =
             if (characteristicUuid == Sony.CAMERA_STATUS_UUID) hasCameraStatus
+            else if (characteristicUuid == Sony.CHARACTERISTIC_ENABLE_LOCK_GPS_COMMAND) hasLocationEnable
             else if (characteristicUuid == Sony.CAMERA_SUPPORT_UUID) false
             else if (characteristicUuid == Sony.INITIAL_SETTING_RESULT_UUID) hasTimeResult
             else if (CameraAutoCorrectionSetting.fromUuid(characteristicUuid) != null) hasAutoCorrection
@@ -957,6 +1027,7 @@ class CameraLocationLinkingTest {
             value: ByteArray
         ): Boolean {
             operations += identifier to BleOperation.Write(characteristicUuid, value)
+            if (characteristicUuid == rejectedLocationSetup) return false
             if (characteristicUuid == Sony.TIME_SYNC_CHARACTERISTIC_UUID) {
                 if (rejectTimeWrite) return false
                 if (!holdTimeWrite) emit(

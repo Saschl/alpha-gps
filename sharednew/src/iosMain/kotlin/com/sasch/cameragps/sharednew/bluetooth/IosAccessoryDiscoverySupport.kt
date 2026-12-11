@@ -2,6 +2,7 @@ package com.sasch.cameragps.sharednew.bluetooth
 
 import platform.AccessorySetupKit.ASAccessoryEvent
 import platform.AccessorySetupKit.ASAccessorySession
+import platform.Foundation.NSData
 
 /**
  * Native discovery customization supplied by Swift on iOS 26.1+. Keep newer
@@ -21,6 +22,10 @@ object IosAccessoryDiscoverySupport {
     /** Inert registration, before the controller's normal synchronous startup. */
     fun install(factory: (ASAccessorySession) -> IosAccessoryDiscoveryCustomizer?) {
         this.factory = factory
+    }
+
+    fun recordAdvertisement(identifier: String, manufacturerData: NSData) {
+        IosCameraProtocolVersions.recordAdvertisement(identifier, manufacturerData)
     }
 
     internal fun create(session: ASAccessorySession): IosAccessoryDiscoveryCustomizer? = factory?.invoke(session)

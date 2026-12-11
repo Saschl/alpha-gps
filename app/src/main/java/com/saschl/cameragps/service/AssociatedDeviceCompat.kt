@@ -7,6 +7,7 @@ import android.companion.AssociationInfo
 import android.companion.CompanionDeviceManager
 import android.os.Build
 import androidx.annotation.RequiresApi
+import com.sasch.cameragps.sharednew.bluetooth.SonyAdvertisement
 import java.util.Locale
 
 /**
@@ -17,7 +18,8 @@ data class AssociatedDeviceCompat(
     val address: String,
     var name: String,
     val device: BluetoothDevice?,
-    var isPaired: Boolean = true
+    var isPaired: Boolean = true,
+    val protocolVersion: Int? = null,
 )
 
 
@@ -69,14 +71,16 @@ internal fun AssociationInfo.toAssociatedDevice(adapter: BluetoothAdapter?): Ass
     // self-managed ones get it; Android 14+ persists the chooser name), so fall
     // back to the Bluetooth stack's cached name for the bonded device.
     val cachedName = address?.let { adapter?.getRemoteDevice(it)?.name }
+    val scanResult = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        associatedDevice?.bleDevice
+    } else null
     return AssociatedDeviceCompat(
         id = id,
         address = address ?: "N/A",
         name = displayName?.toString()?.takeIf { it.isNotBlank() } ?: cachedName ?: "N/A",
-        device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            associatedDevice?.bleDevice?.device
-        } else {
-            null
-        },
+        device = scanResult?.device,
+        protocolVersion = scanResult?.scanRecord
+            ?.getManufacturerSpecificData(SonyAdvertisement.COMPANY_ID)
+            ?.let { SonyAdvertisement.protocolVersion(it) },
     )
 }

@@ -12,6 +12,8 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import platform.CoreBluetooth.CBAdvertisementDataManufacturerDataKey
@@ -93,6 +95,8 @@ internal class IosCentralShell(
     // UUID string -> CBPeripheral
     private val discovered = mutableMapOf<String, CBPeripheral>()
     private val connected = mutableMapOf<String, CBPeripheral>()
+    private val protocolScanMutex = Mutex()
+    private val protocolDiscovered = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /** Read-only views for device-list assembly and name resolution. */
     val discoveredPeripherals: Map<String, CBPeripheral> get() = discovered
@@ -133,8 +137,6 @@ internal class IosCentralShell(
         const val CONNECT_TIMEOUT_MS = 30_000L
         const val DISCONNECT_TIMEOUT_MS = 10_000L
 
-        /** Bluetooth SIG company identifier for Sony, as advertised by the cameras. */
-        const val SONY_COMPANY_ID = 0x012D
     }
 
     // ---------------------------------------------------------------------------
@@ -219,13 +221,10 @@ internal class IosCentralShell(
                 advertisementData: Map<Any?, *>,
                 RSSI: NSNumber,
             ) {
-                val mfgData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? NSData
-                if (mfgData == null || mfgData.length < 2u) return
-                val bytes = mfgData.toByteArray()
-                val companyId = (bytes[0].toInt() and 0xFF) or ((bytes[1].toInt() and 0xFF) shl 8)
-                if (companyId != SONY_COMPANY_ID) return
-
+                val data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? NSData ?: return
                 val id = didDiscoverPeripheral.identifier.UUIDString
+                if (!IosCameraProtocolVersions.recordAdvertisement(id, data)) return
+                protocolDiscovered.tryEmit(Unit)
                 if (id !in discovered) {
                     log.d { "Discovered Sony peripheral $id (${didDiscoverPeripheral.name})" }
                 }
@@ -405,6 +404,25 @@ internal class IosCentralShell(
 
     fun stopScan() {
         if (isPoweredOn) central?.stopScan()
+    }
+
+    /** The picker authorizes the camera first. Only foreground scans expose its advertisement. */
+    suspend fun captureProtocolVersions(identifiers: Collection<String>) {
+        protocolScanMutex.withLock {
+            val manager = central ?: return
+            fun needsVersion() = identifiers.any { IosCameraProtocolVersions.get(it) == null }
+            if (!isPoweredOn || !isAppActive() || !needsVersion()) return
+            val ownsScan = !manager.isScanning
+            try {
+                withTimeoutOrNull(1_200L) {
+                    protocolDiscovered.onSubscription {
+                        if (ownsScan) startScanIfNeeded()
+                    }.first { !needsVersion() }
+                }
+            } finally {
+                if (ownsScan) manager.stopScan()
+            }
+        }
     }
 
     fun stopScanIfNeeded() {

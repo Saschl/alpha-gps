@@ -273,6 +273,8 @@ fun CameraDeviceManager(
                             deviceManager.disassociate(foundDevice.address)
                         }
 
+                        PreferencesManager.setCameraProtocolVersion(context, foundDevice.address, null)
+
                         val serviceIntent = Intent(
                             context.applicationContext,
                             LocationSenderService::class.java
@@ -305,6 +307,9 @@ fun CameraDeviceManager(
                         associatedDevices = associatedDevices,
                         onDeviceAssociated = {
                             if (!SCREENSHOT_MODE) {
+                                it.protocolVersion?.let { version ->
+                                    PreferencesManager.setCameraProtocolVersion(context, it.address, version)
+                                }
                                 scope.launch {
                                     devicesDao.insertDevice(
                                         CameraDevice(

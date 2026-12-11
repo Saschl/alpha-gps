@@ -13,6 +13,7 @@ import com.sasch.cameragps.sharednew.database.getDatabaseBuilder
 import com.sasch.cameragps.sharednew.remote.wifi.createAndroidWifiRemoteController
 import com.saschl.cameragps.service.location.createLocationSource
 import com.saschl.cameragps.service.transport.AndroidBleTransport
+import com.saschl.cameragps.utils.PreferencesManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,6 +56,7 @@ class AppServices(context: Context) {
         // encryption is still re-establishing, and the retry queues behind it.
         // A 3s first delay would stall every reconnect handshake.
         pairingPolicy = PairingRetryPolicy(firstRetryDelayMs = 0),
+        protocolVersionFor = { PreferencesManager.cameraProtocolVersion(appContext, it) },
     )
 
     /**

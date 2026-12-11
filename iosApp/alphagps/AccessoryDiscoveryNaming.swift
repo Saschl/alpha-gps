@@ -20,6 +20,7 @@ enum AccessoryDiscoveryNaming {
 private final class DiscoveryPickerNames: NSObject, IosAccessoryDiscoveryCustomizer {
     private let session: ASAccessorySession
     private let discoveries = AccessoryDiscoveryItems()
+    private var manufacturerDataByIdentifier: [UUID: Data] = [:]
     private var active = false
     private var acceptingDiscoveries = true
     private var updating = false
@@ -56,6 +57,10 @@ private final class DiscoveryPickerNames: NSObject, IosAccessoryDiscoveryCustomi
             }
             let advertisedName = (accessory.bluetoothAdvertisementData?[CBAdvertisementDataLocalNameKey] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let identifier = accessory.bluetoothIdentifier,
+               let data = accessory.bluetoothAdvertisementData?[CBAdvertisementDataManufacturerDataKey] as? Data {
+                manufacturerDataByIdentifier[identifier] = data
+            }
             let fallback = accessory.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             let name = advertisedName.flatMap { $0.isEmpty ? nil : $0 }
                 ?? (fallback.isEmpty ? "Camera" : fallback)
@@ -73,6 +78,13 @@ private final class DiscoveryPickerNames: NSObject, IosAccessoryDiscoveryCustomi
             needsUpdate = true
             updatePicker()
         case .accessoryAdded, .pickerSetupPairing, .pickerSetupRename:
+            if event.eventType == .accessoryAdded,
+               let identifier = event.accessory?.bluetoothIdentifier,
+               let data = manufacturerDataByIdentifier[identifier] {
+                IosAccessoryDiscoverySupport.shared.recordAdvertisement(
+                    identifier: identifier.uuidString, manufacturerData: data
+                )
+            }
             // Once setup starts, new advertisements must not replace the name
             // while the user is editing it in the system rename step.
             acceptingDiscoveries = false
@@ -132,6 +144,7 @@ private final class DiscoveryPickerNames: NSObject, IosAccessoryDiscoveryCustomi
         cancelInitialBatch()
         NSLog("Accessory picker naming stopped after %ld discovered item(s)", discoveries.items.count)
         discoveries.removeAll()
+        manufacturerDataByIdentifier.removeAll()
         // Migration must keep its original, migration-only picker behavior.
         session.pickerDisplaySettings = nil
     }

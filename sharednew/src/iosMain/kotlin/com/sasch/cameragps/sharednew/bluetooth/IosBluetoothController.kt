@@ -331,6 +331,7 @@ object IosBluetoothController : BluetoothController {
             }
         },
         isTransmissionAllowed = { appEnabled },
+        protocolVersionFor = IosCameraProtocolVersions::get,
     )
 
     internal val wifiRemote = createIosWifiRemoteController(controllerScope, orchestrator)
@@ -511,6 +512,7 @@ object IosBluetoothController : BluetoothController {
         // and users have to finish the job in Settings.
         accessorySession.remove(resolvedIdentifier)
         repository.deleteDevice(resolvedIdentifier)
+        IosCameraProtocolVersions.remove(resolvedIdentifier)
         refreshDeviceListFrom(shell)
     }
 
@@ -613,7 +615,10 @@ object IosBluetoothController : BluetoothController {
         val ids = repository.savedDevices.keys.toList()
         if (ids.isEmpty()) return
         val central = shell ?: return
-        central.retrievePeripherals(ids).forEach { peripheral ->
+        val peripherals = central.retrievePeripherals(ids)
+        central.captureProtocolVersions(peripherals.map { it.identifier.UUIDString }
+            .filter { repository.isDeviceEnabled(it) })
+        peripherals.forEach { peripheral ->
             val id = peripheral.identifier.UUIDString
             repository.ensureDeviceRecord(id, accessorySession.displayName(id), peripheral.name)
             if (!repository.isDeviceEnabled(id)) {
@@ -714,6 +719,7 @@ object IosBluetoothController : BluetoothController {
                 repository.sync()
             }
             repository.markAutoReconnect(identifier)
+            shell?.captureProtocolVersions(listOf(identifier))
             shell?.retrieveAndConnect(identifier)
             // The user may have re-paired a camera rather than migrating it;
             // without this it would sit in the candidate list for ever.
@@ -728,6 +734,7 @@ object IosBluetoothController : BluetoothController {
             val normalized = identifier.uppercase()
             disconnectInternal(normalized, removeFromAutoReconnect = true)
             shell?.forget(normalized)
+            IosCameraProtocolVersions.remove(normalized)
             withDatabase("accessory removed") {
                 repository.deleteDevice(normalized)
                 repository.sync()
