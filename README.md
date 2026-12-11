@@ -108,18 +108,28 @@ should work. GPS geotagging has been confirmed on these models:
 - [A7 IV](https://github.com/Saschl/alpha-gps/issues/301)
 - [A7 V](https://github.com/Saschl/alpha-gps/issues/79)
 - A7C II — confirmed by email.
+- [A7CR](https://github.com/Saschl/alpha-gps/issues/362#issuecomment-7317028584)
 - [A7R III](https://github.com/Saschl/alpha-gps/issues/95#issuecomment-5609520240) — enable
   **Location Info. Link** in the camera menu.
+- [A7R IV](https://github.com/Saschl/alpha-gps/issues/161#issuecomment-4557857560) — use **Location
+  Info. Link** with Bluetooth remote control off.
 - [A7R V](https://github.com/Saschl/alpha-gps/issues/199)
 - [A7R VI](https://github.com/Saschl/alpha-gps/issues/368) — GPS geotagging, remote shutter and
   time correction confirmed; Wi-Fi features did not work.
 - [A99 II](https://github.com/Saschl/alpha-gps/issues/294) — GPS confirmed; remote control, time
   correction and area adjustment were disabled in the report.
+- [A6100 (ILCE-6100)](https://github.com/Saschl/alpha-gps/issues/313) — the report confirms
+  geotagging and shutter control when used separately.
 - [A6400](https://github.com/Saschl/alpha-gps/issues/195)
 - [A6500](https://github.com/Saschl/alpha-gps/issues/301) — geotagging confirmed; other features are
   limited by the camera's capabilities.
 - [A6700](https://github.com/Saschl/alpha-gps/issues/294)
+- [RX100 VI](https://github.com/Saschl/alpha-gps/issues/362#issuecomment-7292317660)
+- [RX100 VII](https://www.reddit.com/r/RX100/comments/1siwhba/comment/ofxuh1u/) — set **Bluetooth
+  Rmt Ctrl** to **Off** for geotagging. One Android user reported inconsistent tagging
+  in RAW+JPEG mode.
 - [ZV-1](https://github.com/Saschl/alpha-gps/issues/100)
+- [ZV-E1](https://github.com/Saschl/alpha-gps/issues/303#issuecomment-6322840890)
 - [ZV-E10](https://github.com/Saschl/alpha-gps/issues/67#issuecomment-3678222970)
 - [DSC-HX99 / DSC-RX10 IV](https://github.com/Saschl/alpha-gps/issues/376) — GPS geotagging and
   automatic reconnection confirmed; the reporter notes the other features were not tested in

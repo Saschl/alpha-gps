@@ -25,19 +25,25 @@ const topNav = {
 // in the repo README.
 const confirmedCameras = [
   { name: "A1", code: "ILCE-1" },
-  { name: "A7 III", code: "ILCE-7M3", report: "260" },
-  { name: "A7 IV", code: "ILCE-7M4", report: "301" },
-  { name: "A7 V", code: "ILCE-7M5", report: "79" },
+  { name: "A7 III", code: "ILCE-7M3", reportUrl: `${issuesUrl}/260` },
+  { name: "A7 IV", code: "ILCE-7M4", reportUrl: `${issuesUrl}/301` },
+  { name: "A7 V", code: "ILCE-7M5", reportUrl: `${issuesUrl}/79` },
   { name: "A7C II", code: "ILCE-7CM2", note: "Confirmed by email." },
-  { name: "A7R III", code: "ILCE-7RM3", report: "95#issuecomment-5609520240", note: "Enable Location Info. Link in the camera menu." },
-  { name: "A7R V", code: "ILCE-7RM5", report: "199" },
-  { name: "A99 II", code: "ILCA-99M2", report: "294", note: "GPS confirmed; remote control, time correction and area adjustment were disabled in the report." },
-  { name: "A6400", code: "ILCE-6400", report: "195" },
-  { name: "A6500", code: "ILCE-6500", report: "301", note: "Geotagging confirmed; other features are limited by the camera's capabilities." },
-  { name: "A6700", code: "ILCE-6700", report: "294" },
-  { name: "A6100", code: "ILCE-6100A", report: "313" },
-  { name: "ZV-1", code: "ZV-1", report: "100" },
-  { name: "ZV-E10", code: "ZV-E10", report: "67#issuecomment-3678222970" }
+  { name: "A7CR", code: "ILCE-7CR", reportUrl: `${issuesUrl}/362#issuecomment-7317028584` },
+  { name: "A7R III", code: "ILCE-7RM3", reportUrl: `${issuesUrl}/95#issuecomment-5609520240`, note: "Enable Location Info. Link in the camera menu." },
+  { name: "A7R IV", code: "ILCE-7RM4", reportUrl: `${issuesUrl}/161#issuecomment-4557857560`, note: "Use Location Info. Link with Bluetooth remote control off." },
+  { name: "A7R V", code: "ILCE-7RM5", reportUrl: `${issuesUrl}/199` },
+  { name: "A7R VI", code: "ILCE-7RM6", reportUrl: `${issuesUrl}/368`, note: "Geotagging worked on Android. The same report describes a Wi-Fi connection issue." },
+  { name: "A99 II", code: "ILCA-99M2", reportUrl: `${issuesUrl}/294`, note: "GPS confirmed; remote control, time correction and area adjustment were disabled in the report." },
+  { name: "A6100", code: "ILCE-6100", reportUrl: `${issuesUrl}/313`, note: "The report confirms geotagging and shutter control when used separately." },
+  { name: "A6400", code: "ILCE-6400", reportUrl: `${issuesUrl}/195` },
+  { name: "A6500", code: "ILCE-6500", reportUrl: `${issuesUrl}/301`, note: "Geotagging confirmed; other features are limited by the camera's capabilities." },
+  { name: "A6700", code: "ILCE-6700", reportUrl: `${issuesUrl}/294` },
+  { name: "RX100 VI", code: "DSC-RX100M6", reportUrl: `${issuesUrl}/362#issuecomment-7292317660` },
+  { name: "RX100 VII", code: "DSC-RX100M7", reportUrl: "https://www.reddit.com/r/RX100/comments/1siwhba/comment/ofxuh1u/", note: "Set Bluetooth Rmt Ctrl to Off for geotagging. One Android user reported inconsistent tagging in RAW+JPEG mode." },
+  { name: "ZV-1", code: "ZV-1", reportUrl: `${issuesUrl}/100` },
+  { name: "ZV-E1", code: "ZV-E1", reportUrl: `${issuesUrl}/303#issuecomment-6322840890` },
+  { name: "ZV-E10", code: "ZV-E10", reportUrl: `${issuesUrl}/67#issuecomment-3678222970` }
 ];
 const confirmedCameraNames = confirmedCameras.map((camera) => camera.name).join(", ");
 
@@ -202,7 +208,7 @@ const jsonLd = [
     <ul>
       {confirmedCameras.map((camera) => (
         <li>
-          {camera.report ? <a href={`${issuesUrl}/${camera.report}`}>{camera.name}</a> : camera.name}
+          {camera.reportUrl ? <a href={camera.reportUrl}>{camera.name}</a> : camera.name}
           {camera.code !== camera.name && <span class="muted"> ({camera.code})</span>}
           {camera.note && <> — {camera.note}</>}
         </li>
