@@ -4,6 +4,7 @@ import com.diamondedge.logging.logging
 import com.sasch.cameragps.sharednew.bluetooth.SonyBluetoothConstants
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperation
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperationResult
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.milliseconds
@@ -21,8 +22,8 @@ class CameraWifiCredentials(val ssid: String, val password: String, val bssid: S
 }
 
 /**
- * APK-observed CC08 → CC06 → CC07 → optional CC0C bootstrap. CC09 provides context,
- * but an unknown status cannot block the connection indefinitely.
+ * APK-observed CC08 → CC06 → CC07 → optional CC0C bootstrap. Wait for CC09
+ * notifications first and read the status if the camera stays silent.
  */
 internal class SonyWifiBootstrap(
     private val ble: WifiBootstrapBlePort,
@@ -31,7 +32,10 @@ internal class SonyWifiBootstrap(
 ) {
     private val log = logging()
 
-    suspend fun prepare(identifier: String): CameraWifiCredentials? {
+    suspend fun prepare(
+        identifier: String,
+        statusUpdates: ReceiveChannel<ByteArray>? = null,
+    ): CameraWifiCredentials? {
         var startAccepted = false
         var stage = "activation"
         val credentials = withTimeoutOrNull(overallTimeoutMs.milliseconds) {
@@ -41,19 +45,26 @@ internal class SonyWifiBootstrap(
                 !ble.hasCharacteristic(identifier, SonyBluetoothConstants.WIFI_PASSWORD_UUID)
             ) return@withTimeoutOrNull null
 
-            if (ble.hasCharacteristic(identifier, SonyBluetoothConstants.CAMERA_STATUS_UUID)) {
-                ble.execute(
+            val hasStatus =
+                ble.hasCharacteristic(identifier, SonyBluetoothConstants.CAMERA_STATUS_UUID)
+            val notifications = if (hasStatus && ble.execute(
                     identifier,
-                    BleOperation.Subscribe(SonyBluetoothConstants.CAMERA_STATUS_UUID, true)
-                )
+                    BleOperation.Subscribe(SonyBluetoothConstants.CAMERA_STATUS_UUID, true),
+                ) is BleOperationResult.Success
+            ) statusUpdates else null
+
+            if (hasStatus) {
                 var status = readWifiStatus(identifier)
+                // Prefer any fresher status that arrived during the initial read.
+                while (true) {
+                    status = takePendingStatus(notifications) ?: break
+                }
                 log.d { "Camera Wi-Fi status before startup=$status" }
                 if (status?.first == 3) {
                     stage = "previous shutdown"
                     log.i { "Waiting for previous camera Wi-Fi shutdown before starting" }
                     while (status?.first == 3 && ble.isConnected(identifier)) {
-                        delay(credentialPollMs.milliseconds)
-                        status = readWifiStatus(identifier)
+                        status = nextWifiStatus(identifier, notifications)
                     }
                 }
             }
@@ -64,11 +75,11 @@ internal class SonyWifiBootstrap(
             stage = "camera status"
             log.d { "Camera accepted Wi-Fi start command; waiting for connection details" }
 
-            if (ble.hasCharacteristic(identifier, SonyBluetoothConstants.CAMERA_STATUS_UUID)) {
+            if (hasStatus) {
                 var shutdownObserved = false
                 var startRetried = false
                 while (ble.isConnected(identifier)) {
-                    val status = readWifiStatus(identifier) ?: break
+                    val status = nextWifiStatus(identifier, notifications) ?: break
                     if (status.first == 2) break
                     if (status.first == 0 && status.second in 2..5) {
                         startAccepted = false
@@ -83,7 +94,6 @@ internal class SonyWifiBootstrap(
                         startAccepted = startWifi(identifier)
                         if (!startAccepted) return@withTimeoutOrNull null
                     }
-                    delay(credentialPollMs)
                 }
             }
 
@@ -128,6 +138,36 @@ internal class SonyWifiBootstrap(
             log.d { "Camera Wi-Fi connection details read successfully" }
         }
         return credentials
+    }
+
+    private suspend fun nextWifiStatus(
+        identifier: String,
+        notifications: ReceiveChannel<ByteArray>?,
+    ): Pair<Int, Int>? {
+        if (notifications == null) {
+            delay(credentialPollMs.milliseconds)
+        } else {
+            val notified = withTimeoutOrNull(credentialPollMs.milliseconds) {
+                var status = parseWifiStatus(notifications.receive())
+                while (status == null) status = parseWifiStatus(notifications.receive())
+                status
+            }
+            if (notified != null) return notified
+        }
+        if (!ble.isConnected(identifier)) return null
+        val polled = readWifiStatus(identifier)
+        // A notification can arrive while the fallback read is in flight.
+        return takePendingStatus(notifications) ?: polled
+    }
+
+    private fun takePendingStatus(notifications: ReceiveChannel<ByteArray>?): Pair<Int, Int>? {
+        if (notifications == null) return null
+        while (true) {
+            val pending = notifications.tryReceive()
+            pending.exceptionOrNull()?.let { throw it }
+            val bytes = pending.getOrNull() ?: return null
+            parseWifiStatus(bytes)?.let { return it }
+        }
     }
 
     private suspend fun readWifiStatus(identifier: String): Pair<Int, Int>? =

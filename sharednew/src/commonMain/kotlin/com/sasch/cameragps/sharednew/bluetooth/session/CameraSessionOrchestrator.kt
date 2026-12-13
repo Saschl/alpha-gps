@@ -22,14 +22,15 @@ import com.sasch.cameragps.sharednew.remote.wifi.CameraWifiCredentials
 import com.sasch.cameragps.sharednew.remote.wifi.SonyWifiBootstrap
 import com.sasch.cameragps.sharednew.remote.wifi.WifiRemoteConnectException
 import com.sasch.cameragps.sharednew.remote.wifi.WifiRemoteFailure
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * The common session orchestrator. Owns the per-device session registry, the
@@ -64,6 +65,9 @@ class CameraSessionOrchestrator(
     private val log = logging()
 
     val registry = CameraSessionRegistry()
+
+    // Buffer transitions that arrive while the CC08 write is still in flight.
+    private val wifiStatusUpdates = mutableMapOf<String, Channel<ByteArray>>()
 
     private val queue: BleOperationQueue =
         BleOperationQueue(transport, scope, shouldExecute = { id, operation ->
@@ -183,14 +187,24 @@ class CameraSessionOrchestrator(
     suspend fun claimWifiControls(identifier: String) = remoteControl.claimWifiControls(identifier)
 
     internal suspend fun prepareCameraWifi(identifier: String): CameraWifiCredentials? {
-        if (registry.get(identifier)?.phase != BleSessionPhase.Transmitting) {
+        val id = identifier.uppercase()
+        if (registry.get(id)?.phase != BleSessionPhase.Transmitting) {
             throw WifiRemoteConnectException(WifiRemoteFailure.BluetoothRequired)
         }
-        transport.wifiMtuRequest(identifier)?.let { mtu ->
-            val result = queue.execute(identifier, BleOperation.RequestMtu(mtu))
-            log.i { "Wi-Fi BLE MTU request=$mtu result=$result" }
+        if (id in wifiStatusUpdates) return null
+        val updates =
+            Channel<ByteArray>(capacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        wifiStatusUpdates[id] = updates
+        try {
+            transport.wifiMtuRequest(id)?.let { mtu ->
+                val result = queue.execute(id, BleOperation.RequestMtu(mtu))
+                log.i { "Wi-Fi BLE MTU request=$mtu result=$result" }
+            }
+            return SonyWifiBootstrap(port).prepare(id, updates)
+        } finally {
+            if (wifiStatusUpdates[id] === updates) wifiStatusUpdates.remove(id)
+            updates.cancel()
         }
-        return SonyWifiBootstrap(port).prepare(identifier)
     }
     fun releaseWifiControls(identifier: String) = remoteControl.releaseWifiControls(identifier)
 
@@ -221,6 +235,7 @@ class CameraSessionOrchestrator(
 
     fun clearDevice(identifier: String) {
         val id = identifier.uppercase()
+        wifiStatusUpdates.remove(id)?.cancel()
         autoCorrection.clear(id)
         timeSync.clear(id)
         queue.cancelOperations(id, "session cleared")
@@ -230,6 +245,8 @@ class CameraSessionOrchestrator(
     }
 
     fun shutdownAll() {
+        wifiStatusUpdates.values.forEach { it.cancel() }
+        wifiStatusUpdates.clear()
         autoCorrection.clearAll()
         timeSync.clearAll()
         sessionCoordinator.clearAllSessions()
@@ -279,6 +296,10 @@ class CameraSessionOrchestrator(
     }
 
     private fun handleCharacteristicChanged(event: BleTransportEvent.CharacteristicChanged) {
+        if (event.characteristicUuid.equals(SonyBluetoothConstants.CAMERA_STATUS_UUID, true)) {
+            wifiStatusUpdates[event.identifier.uppercase()]?.trySend(event.value)
+            return
+        }
         if (event.characteristicUuid.equals(
                 SonyBluetoothConstants.INITIAL_SETTING_RESULT_UUID,
                 true

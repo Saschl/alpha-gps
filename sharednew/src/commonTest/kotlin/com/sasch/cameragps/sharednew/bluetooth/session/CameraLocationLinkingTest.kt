@@ -13,8 +13,8 @@ import com.sasch.cameragps.sharednew.bluetooth.transport.BlePeripheralTransport
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleTransportEvent
 import com.sasch.cameragps.sharednew.database.devices.CameraDevice
 import com.sasch.cameragps.sharednew.database.devices.CameraDeviceDAO
-import com.sasch.cameragps.sharednew.remote.ShutterControls
 import com.sasch.cameragps.sharednew.notification.TransmissionNotificationCoordinator
+import com.sasch.cameragps.sharednew.remote.ShutterControls
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -153,6 +153,34 @@ class CameraLocationLinkingTest {
         assertEquals("DIRECT-camera", setup.await()?.ssid)
         assertTrue(f.transport.operations.first().second is BleOperation.Write)
         assertTrue(f.transport.operations.none { it.second is BleOperation.RequestMtu })
+    }
+
+    @Test
+    fun wifiReceivesOwnCameraStatusWhileStartWriteIsInFlight() = runTest {
+        val f = Fixture(backgroundScope)
+        f.transport.hasCameraStatus = true
+        f.connect("A")
+        runCurrent()
+        f.transport.operations.clear()
+        f.transport.holdWifiStart = true
+
+        val setup = async { f.orchestrator.prepareCameraWifi("a") }
+        runCurrent()
+        val ready = byteArrayOf(4, 0, 1, 2, 0)
+        f.notify("B", Sony.CAMERA_STATUS_UUID, byteArrayOf(4, 0, 1, 0, 5))
+        runCurrent()
+        assertFalse(setup.isCompleted)
+        f.notify("a", Sony.CAMERA_STATUS_UUID.uppercase(), ready)
+        runCurrent()
+        f.transport.completeWrite("A", Sony.WIFI_ON_UUID)
+        runCurrent()
+
+        assertTrue(setup.isCompleted)
+        assertEquals("DIRECT-camera", setup.await()?.ssid)
+        assertEquals(
+            1,
+            f.transport.operations.count { it.second == BleOperation.Read(Sony.CAMERA_STATUS_UUID) })
+        assertEquals(0L, testScheduler.currentTime)
     }
 
     @Test
@@ -932,6 +960,7 @@ class CameraLocationLinkingTest {
         var holdReads = false
         var holdLocationWrites = false
         var holdGpsUnlockWrites = false
+        var holdWifiStart = false
         var hasLocationEnable = true
         var rejectedLocationSetup: String? = null
         var wifiMtu: Int? = null
@@ -982,6 +1011,15 @@ class CameraLocationLinkingTest {
 
         override fun initiateRead(identifier: String, characteristicUuid: String): Boolean {
             operations += identifier to BleOperation.Read(characteristicUuid)
+            if (characteristicUuid == Sony.CAMERA_STATUS_UUID) {
+                emit(
+                    BleTransportEvent.CharacteristicRead(
+                        identifier, characteristicUuid, byteArrayOf(4, 0, 1, 0, 0),
+                        BleOperationStatus.Success,
+                    )
+                )
+                return true
+            }
             val credential = when (characteristicUuid) {
                 Sony.WIFI_SSID_UUID -> "DIRECT-camera"
                 Sony.WIFI_PASSWORD_UUID -> "password"
@@ -1027,6 +1065,7 @@ class CameraLocationLinkingTest {
             value: ByteArray
         ): Boolean {
             operations += identifier to BleOperation.Write(characteristicUuid, value)
+            if (holdWifiStart && characteristicUuid == Sony.WIFI_ON_UUID) return true
             if (characteristicUuid == rejectedLocationSetup) return false
             if (characteristicUuid == Sony.TIME_SYNC_CHARACTERISTIC_UUID) {
                 if (rejectTimeWrite) return false

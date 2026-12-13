@@ -5,7 +5,9 @@ import com.diamondedge.logging.KmLogging
 import com.diamondedge.logging.PlatformLogger
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperation
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperationResult
+import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperationStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -42,6 +44,9 @@ class SonyWifiBootstrapTest {
         var emptySsid = false
         var passwordReads = 0
         var delayPassword = false
+        var rejectSubscription = false
+        var onStatusRead: () -> Unit = {}
+        var onWifiStart: () -> Unit = {}
 
         override fun isConnected(identifier: String) = connected
         override fun hasCharacteristic(identifier: String, characteristicUuid: String) =
@@ -51,11 +56,14 @@ class SonyWifiBootstrapTest {
             operations += operation
             return when (operation) {
                 is BleOperation.Read -> when (operation.characteristicUuid) {
-                    Sony.CAMERA_STATUS_UUID -> BleOperationResult.Success(statuses.removeFirstOrNull() ?: defaultStatus)
+                    Sony.CAMERA_STATUS_UUID -> {
+                        onStatusRead()
+                        BleOperationResult.Success(statuses.removeFirstOrNull() ?: defaultStatus)
+                    }
                     Sony.WIFI_SSID_UUID -> {
                         ssidReads++
                         if (emptySsid || ssidReads == 1) BleOperationResult.Failure(
-                            com.sasch.cameragps.sharednew.bluetooth.transport.BleOperationStatus.Failure
+                            BleOperationStatus.Failure
                         ) else BleOperationResult.Success(byteArrayOf(3, 0, 0) + "DIRECT-A6700".encodeToByteArray())
                     }
                     Sony.WIFI_PASSWORD_UUID -> {
@@ -66,9 +74,21 @@ class SonyWifiBootstrapTest {
                     Sony.WIFI_BSSID_UUID -> BleOperationResult.Success("01:02:03:04:05:06".encodeToByteArray())
                     else -> error("Unexpected read")
                 }
+
+                is BleOperation.Subscribe -> if (rejectSubscription) {
+                    BleOperationResult.Failure(BleOperationStatus.Failure)
+                } else BleOperationResult.Success()
+
+                is BleOperation.Write -> {
+                    if (operation.characteristicUuid == Sony.WIFI_ON_UUID) onWifiStart()
+                    BleOperationResult.Success()
+                }
                 else -> BleOperationResult.Success()
             }
         }
+
+        fun statusReadCount() =
+            operations.count { it == BleOperation.Read(Sony.CAMERA_STATUS_UUID) }
     }
 
     @Test
@@ -112,11 +132,56 @@ class SonyWifiBootstrapTest {
             statuses.addAll(listOf(byteArrayOf(4, 0, 1, 0, 0), byteArrayOf(4, 0, 1, 1, 0), byteArrayOf(4, 0, 1, 2, 0)))
             delayPassword = true
         }
-        assertTrue(SonyWifiBootstrap(ble).prepare("camera") != null)
+        assertTrue(SonyWifiBootstrap(ble).prepare("camera", Channel<ByteArray>()) != null)
         assertEquals(2, ble.passwordReads)
         assertEquals(1, ble.operations.filterIsInstance<BleOperation.Write>().size)
         val firstCredential = ble.operations.indexOfFirst { it is BleOperation.Read && it.characteristicUuid == Sony.WIFI_SSID_UUID }
         assertEquals(3, ble.operations.take(firstCredential).filterIsInstance<BleOperation.Read>().size)
+    }
+
+    @Test
+    fun notificationDuringFallbackReadTakesPriorityOverStaleStatus() = runTest {
+        val updates = Channel<ByteArray>(Channel.UNLIMITED)
+        val ble = FakeBle().apply {
+            ssidReads = 1
+            defaultStatus = wifiStatus(1)
+            onStatusRead = {
+                if (statusReadCount() == 2) updates.trySend(wifiStatus(2))
+            }
+        }
+
+        assertTrue(SonyWifiBootstrap(ble, credentialPollMs = 10).prepare("camera", updates) != null)
+        assertEquals(2, ble.statusReadCount())
+    }
+
+    @Test
+    fun transientErrorNotificationStopsBeforeCredentialsEvenIfCameraIsOffByNextRead() = runTest {
+        val updates = Channel<ByteArray>(Channel.UNLIMITED)
+        val ble = FakeBle().apply {
+            defaultStatus = wifiStatus(0)
+            onWifiStart = {
+                updates.trySend(byteArrayOf(4, 0, 1, 0, 5))
+                updates.trySend(wifiStatus(0))
+            }
+        }
+
+        assertNull(SonyWifiBootstrap(ble, credentialPollMs = 10).prepare("camera", updates))
+        assertEquals(1, ble.statusReadCount())
+        assertEquals(0, ble.ssidReads)
+    }
+
+    @Test
+    fun unsuccessfulSubscriptionFallsBackToStatusReads() = runTest {
+        val updates = Channel<ByteArray>(Channel.UNLIMITED)
+        val ble = FakeBle().apply {
+            ssidReads = 1
+            rejectSubscription = true
+            statuses.addAll(listOf(wifiStatus(0), wifiStatus(2)))
+            onWifiStart = { updates.trySend(byteArrayOf(4, 0, 1, 0, 5)) }
+        }
+
+        assertTrue(SonyWifiBootstrap(ble, credentialPollMs = 10).prepare("camera", updates) != null)
+        assertEquals(2, ble.statusReadCount())
     }
 
     @Test
