@@ -7,6 +7,7 @@ import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperation
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperationResult
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperationStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -140,6 +141,45 @@ class SonyWifiBootstrapTest {
     }
 
     @Test
+    fun disconnectAndReconnectWhileWaitingForStatusEndsOldAttempt() = runTest {
+        val updates = Channel<ByteArray>()
+        val ble = FakeBle().apply {
+            ssidReads = 1
+            statuses.addAll(listOf(wifiStatus(0), wifiStatus(2)))
+        }
+        val setup = async {
+            runCatching { SonyWifiBootstrap(ble).prepare("camera", updates) }
+        }
+        runCurrent()
+        assertEquals(1, ble.operations.filterIsInstance<BleOperation.Write>().size)
+        assertFalse(setup.isCompleted)
+        val operationsBeforeDisconnect = ble.operations.toList()
+
+        ble.connected = false
+        updates.close()
+        ble.connected = true
+        runCurrent()
+
+        assertTrue(setup.isCompleted)
+        val error = setup.await().exceptionOrNull() as? WifiRemoteConnectException
+        assertEquals(WifiRemoteFailure.CameraCredentialsUnavailable, error?.failure)
+        assertEquals(operationsBeforeDisconnect, ble.operations)
+    }
+
+    @Test
+    fun disconnectDuringInitialStatusReadEndsAttemptBeforeStart() = runTest {
+        val updates = Channel<ByteArray>()
+        val ble = FakeBle().apply {
+            defaultStatus = wifiStatus(2)
+            onStatusRead = { updates.close() }
+        }
+
+        assertNull(SonyWifiBootstrap(ble).prepare("camera", updates))
+        assertEquals(1, ble.statusReadCount())
+        assertTrue(ble.operations.none { it is BleOperation.Write })
+    }
+
+    @Test
     fun notificationDuringFallbackReadTakesPriorityOverStaleStatus() = runTest {
         val updates = Channel<ByteArray>(Channel.UNLIMITED)
         val ble = FakeBle().apply {
@@ -248,10 +288,11 @@ class SonyWifiBootstrapTest {
         assertEquals(WifiRemoteFailure.CameraCredentialsUnavailable, error.failure)
         assertEquals(1, ble.operations.filterIsInstance<BleOperation.Write>().size)
         ble.operations.clear()
-        val job = launch { SonyWifiBootstrap(ble).prepare("camera") }
+        val job = launch { SonyWifiBootstrap(ble).prepare("camera", Channel<ByteArray>()) }
         runCurrent()
         job.cancel()
         runCurrent()
+        assertTrue(job.isCancelled)
         assertEquals(1, ble.operations.filterIsInstance<BleOperation.Write>().size)
     }
 

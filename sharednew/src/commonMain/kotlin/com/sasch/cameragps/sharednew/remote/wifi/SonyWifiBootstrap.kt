@@ -4,10 +4,14 @@ import com.diamondedge.logging.logging
 import com.sasch.cameragps.sharednew.bluetooth.SonyBluetoothConstants
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperation
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperationResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.milliseconds
+
+internal class BleSessionEnded : CancellationException("BLE session ended")
 
 /** Every BLE operation is delegated to the existing per-device GATT queue. */
 internal interface WifiBootstrapBlePort {
@@ -38,98 +42,105 @@ internal class SonyWifiBootstrap(
     ): CameraWifiCredentials? {
         var startAccepted = false
         var stage = "activation"
-        val credentials = withTimeoutOrNull(overallTimeoutMs.milliseconds) {
-            if (!ble.isConnected(identifier)) return@withTimeoutOrNull null
-            if (!ble.hasCharacteristic(identifier, SonyBluetoothConstants.WIFI_ON_UUID) ||
-                !ble.hasCharacteristic(identifier, SonyBluetoothConstants.WIFI_SSID_UUID) ||
-                !ble.hasCharacteristic(identifier, SonyBluetoothConstants.WIFI_PASSWORD_UUID)
-            ) return@withTimeoutOrNull null
+        val credentials = try {
+            withTimeoutOrNull(overallTimeoutMs.milliseconds) {
+                if (!ble.isConnected(identifier)) return@withTimeoutOrNull null
+                if (!ble.hasCharacteristic(identifier, SonyBluetoothConstants.WIFI_ON_UUID) ||
+                    !ble.hasCharacteristic(identifier, SonyBluetoothConstants.WIFI_SSID_UUID) ||
+                    !ble.hasCharacteristic(identifier, SonyBluetoothConstants.WIFI_PASSWORD_UUID)
+                ) return@withTimeoutOrNull null
 
-            val hasStatus =
-                ble.hasCharacteristic(identifier, SonyBluetoothConstants.CAMERA_STATUS_UUID)
-            val notifications = if (hasStatus && ble.execute(
-                    identifier,
-                    BleOperation.Subscribe(SonyBluetoothConstants.CAMERA_STATUS_UUID, true),
-                ) is BleOperationResult.Success
-            ) statusUpdates else null
-
-            if (hasStatus) {
-                var status = readWifiStatus(identifier)
-                // Prefer any fresher status that arrived during the initial read.
-                while (true) {
-                    status = takePendingStatus(notifications) ?: break
-                }
-                log.d { "Camera Wi-Fi status before startup=$status" }
-                if (status?.first == 3) {
-                    stage = "previous shutdown"
-                    log.i { "Waiting for previous camera Wi-Fi shutdown before starting" }
-                    while (status?.first == 3 && ble.isConnected(identifier)) {
-                        status = nextWifiStatus(identifier, notifications)
-                    }
-                }
-            }
-            if (!ble.isConnected(identifier)) return@withTimeoutOrNull null
-            stage = "activation"
-            if (!startWifi(identifier)) return@withTimeoutOrNull null
-            startAccepted = true
-            stage = "camera status"
-            log.d { "Camera accepted Wi-Fi start command; waiting for connection details" }
-
-            if (hasStatus) {
-                var shutdownObserved = false
-                var startRetried = false
-                while (ble.isConnected(identifier)) {
-                    val status = nextWifiStatus(identifier, notifications) ?: break
-                    if (status.first == 2) break
-                    if (status.first == 0 && status.second in 2..5) {
-                        startAccepted = false
-                        log.w { "Camera reported Wi-Fi startup error=${status.second}" }
-                        return@withTimeoutOrNull null
-                    }
-                    if (status.first == 3) shutdownObserved = true
-                    // Shutdown can begin after the preflight read and consume the first start.
-                    if (status.first == 0 && shutdownObserved && !startRetried) {
-                        log.i { "Camera Wi-Fi shutdown finished after start; retrying startup once" }
-                        startRetried = true
-                        startAccepted = startWifi(identifier)
-                        if (!startAccepted) return@withTimeoutOrNull null
-                    }
-                }
-            }
-
-            stage = "SSID"
-            var ssid: String? = null
-            while (ssid == null && ble.isConnected(identifier)) {
-                ssid = (ble.execute(
-                    identifier,
-                    BleOperation.Read(SonyBluetoothConstants.WIFI_SSID_UUID)
-                )
-                        as? BleOperationResult.Success)?.value?.let(::parsePrefixedAscii)
-                if (ssid == null) delay(credentialPollMs)
-            }
-            if (ssid == null) return@withTimeoutOrNull null
-
-            stage = "password"
-            var password: String? = null
-            while (password == null && ble.isConnected(identifier)) {
-                password = (ble.execute(
-                    identifier,
-                    BleOperation.Read(SonyBluetoothConstants.WIFI_PASSWORD_UUID)
-                )
-                        as? BleOperationResult.Success)?.value?.let(::parsePrefixedAscii)
-                if (password == null) delay(credentialPollMs)
-            }
-            if (password == null || ssid.length !in 1..32 || password.length !in 8..63) return@withTimeoutOrNull null
-            stage = "BSSID"
-            val bssid =
-                if (ble.hasCharacteristic(identifier, SonyBluetoothConstants.WIFI_BSSID_UUID)) {
-                    (ble.execute(
+                val hasStatus =
+                    ble.hasCharacteristic(identifier, SonyBluetoothConstants.CAMERA_STATUS_UUID)
+                val notifications = if (hasStatus && ble.execute(
                         identifier,
-                        BleOperation.Read(SonyBluetoothConstants.WIFI_BSSID_UUID)
+                        BleOperation.Subscribe(SonyBluetoothConstants.CAMERA_STATUS_UUID, true),
+                    ) is BleOperationResult.Success
+                ) statusUpdates else null
+
+                if (hasStatus) {
+                    var status = readWifiStatus(identifier)
+                    // Prefer any fresher status that arrived during the initial read.
+                    while (true) {
+                        status = takePendingStatus(notifications) ?: break
+                    }
+                    log.d { "Camera Wi-Fi status before startup=$status" }
+                    if (status?.first == 3) {
+                        stage = "previous shutdown"
+                        log.i { "Waiting for previous camera Wi-Fi shutdown before starting" }
+                        while (status?.first == 3 && ble.isConnected(identifier)) {
+                            status = nextWifiStatus(identifier, notifications)
+                        }
+                    }
+                }
+                if (!ble.isConnected(identifier)) return@withTimeoutOrNull null
+                stage = "activation"
+                if (!startWifi(identifier)) return@withTimeoutOrNull null
+                startAccepted = true
+                stage = "camera status"
+                log.d { "Camera accepted Wi-Fi start command; waiting for connection details" }
+
+                if (hasStatus) {
+                    var shutdownObserved = false
+                    var startRetried = false
+                    while (ble.isConnected(identifier)) {
+                        val status = nextWifiStatus(identifier, notifications) ?: break
+                        if (status.first == 2) break
+                        if (status.first == 0 && status.second in 2..5) {
+                            startAccepted = false
+                            log.w { "Camera reported Wi-Fi startup error=${status.second}" }
+                            return@withTimeoutOrNull null
+                        }
+                        if (status.first == 3) shutdownObserved = true
+                        // Shutdown can begin after the preflight read and consume the first start.
+                        if (status.first == 0 && shutdownObserved && !startRetried) {
+                            log.i { "Camera Wi-Fi shutdown finished after start; retrying startup once" }
+                            startRetried = true
+                            startAccepted = startWifi(identifier)
+                            if (!startAccepted) return@withTimeoutOrNull null
+                        }
+                    }
+                }
+
+                stage = "SSID"
+                var ssid: String? = null
+                while (ssid == null && ble.isConnected(identifier)) {
+                    ssid = (ble.execute(
+                        identifier,
+                        BleOperation.Read(SonyBluetoothConstants.WIFI_SSID_UUID)
                     )
-                            as? BleOperationResult.Success)?.value?.let(::parseAscii)
-                } else null
-            CameraWifiCredentials(ssid, password, bssid)
+                            as? BleOperationResult.Success)?.value?.let(::parsePrefixedAscii)
+                    if (ssid == null) delay(credentialPollMs)
+                }
+                if (ssid == null) return@withTimeoutOrNull null
+
+                stage = "password"
+                var password: String? = null
+                while (password == null && ble.isConnected(identifier)) {
+                    password = (ble.execute(
+                        identifier,
+                        BleOperation.Read(SonyBluetoothConstants.WIFI_PASSWORD_UUID)
+                    )
+                            as? BleOperationResult.Success)?.value?.let(::parsePrefixedAscii)
+                    if (password == null) delay(credentialPollMs)
+                }
+                if (password == null || ssid.length !in 1..32 || password.length !in 8..63) return@withTimeoutOrNull null
+                stage = "BSSID"
+                val bssid =
+                    if (ble.hasCharacteristic(identifier, SonyBluetoothConstants.WIFI_BSSID_UUID)) {
+                        (ble.execute(
+                            identifier,
+                            BleOperation.Read(SonyBluetoothConstants.WIFI_BSSID_UUID)
+                        )
+                                as? BleOperationResult.Success)?.value?.let(::parseAscii)
+                    } else null
+                CameraWifiCredentials(ssid, password, bssid)
+            }
+        } catch (_: BleSessionEnded) {
+            // Report the stage of this attempt while letting caller cancellation propagate.
+            null
+        } catch (_: ClosedReceiveChannelException) {
+            null
         }
         if (credentials == null) {
             log.w { "Camera Wi-Fi setup failed during $stage; startAccepted=$startAccepted" }
@@ -164,7 +175,10 @@ internal class SonyWifiBootstrap(
         if (notifications == null) return null
         while (true) {
             val pending = notifications.tryReceive()
-            pending.exceptionOrNull()?.let { throw it }
+            if (pending.isClosed) {
+                throw pending.exceptionOrNull()
+                    ?: ClosedReceiveChannelException("Wi-Fi bootstrap BLE session closed")
+            }
             val bytes = pending.getOrNull() ?: return null
             parseWifiStatus(bytes)?.let { return it }
         }

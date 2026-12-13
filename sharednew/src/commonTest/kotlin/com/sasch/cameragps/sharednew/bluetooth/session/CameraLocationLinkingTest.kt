@@ -15,6 +15,8 @@ import com.sasch.cameragps.sharednew.database.devices.CameraDevice
 import com.sasch.cameragps.sharednew.database.devices.CameraDeviceDAO
 import com.sasch.cameragps.sharednew.notification.TransmissionNotificationCoordinator
 import com.sasch.cameragps.sharednew.remote.ShutterControls
+import com.sasch.cameragps.sharednew.remote.wifi.WifiRemoteConnectException
+import com.sasch.cameragps.sharednew.remote.wifi.WifiRemoteFailure
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -181,6 +183,60 @@ class CameraLocationLinkingTest {
             1,
             f.transport.operations.count { it.second == BleOperation.Read(Sony.CAMERA_STATUS_UUID) })
         assertEquals(0L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun disconnectWhileWaitingForCameraStatusStillReportsTheStage() = runTest {
+        val f = Fixture(backgroundScope)
+        f.transport.hasCameraStatus = true
+        f.connect("A")
+        runCurrent()
+        f.transport.holdWifiStart = true
+
+        val setup = async { runCatching { f.orchestrator.prepareCameraWifi("A") } }
+        runCurrent()
+        f.transport.completeWrite("A", Sony.WIFI_ON_UUID)
+        runCurrent()
+
+        f.transport.connected.remove("A")
+        f.transport.emit(BleTransportEvent.Disconnected("A", null))
+        runCurrent()
+
+        assertEquals(
+            WifiRemoteFailure.CameraCredentialsUnavailable,
+            (setup.await().exceptionOrNull() as? WifiRemoteConnectException)?.failure,
+        )
+    }
+
+    @Test
+    fun reconnectDiscardsReadyNotificationBufferedDuringWifiStatusRead() = runTest {
+        val f = Fixture(backgroundScope)
+        f.transport.hasCameraStatus = true
+        f.connect("A")
+        runCurrent()
+        f.transport.operations.clear()
+
+        val setup = async { runCatching { f.orchestrator.prepareCameraWifi("A") } }
+        runCurrent()
+        f.transport.holdCameraStatusRead = true
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(2, f.transport.operations.count { it.second == BleOperation.Read(Sony.CAMERA_STATUS_UUID) })
+
+        f.notify("A", Sony.CAMERA_STATUS_UUID, byteArrayOf(4, 0, 1, 2, 0))
+        runCurrent()
+        assertFalse(setup.isCompleted)
+        f.transport.connected.remove("A")
+        f.transport.emit(BleTransportEvent.Disconnected("A", null))
+        f.connect("A")
+        runCurrent()
+
+        assertTrue(setup.isCompleted)
+        assertTrue(f.transport.operations.none { it.second == BleOperation.Read(Sony.WIFI_SSID_UUID) })
+        assertEquals(
+            WifiRemoteFailure.CameraCredentialsUnavailable,
+            (setup.await().exceptionOrNull() as? WifiRemoteConnectException)?.failure,
+        )
     }
 
     @Test
@@ -961,6 +1017,7 @@ class CameraLocationLinkingTest {
         var holdLocationWrites = false
         var holdGpsUnlockWrites = false
         var holdWifiStart = false
+        var holdCameraStatusRead = false
         var hasLocationEnable = true
         var rejectedLocationSetup: String? = null
         var wifiMtu: Int? = null
@@ -1012,6 +1069,7 @@ class CameraLocationLinkingTest {
         override fun initiateRead(identifier: String, characteristicUuid: String): Boolean {
             operations += identifier to BleOperation.Read(characteristicUuid)
             if (characteristicUuid == Sony.CAMERA_STATUS_UUID) {
+                if (holdCameraStatusRead) return true
                 emit(
                     BleTransportEvent.CharacteristicRead(
                         identifier, characteristicUuid, byteArrayOf(4, 0, 1, 0, 0),

@@ -5,6 +5,7 @@
 .DS_Store
 /build
 /release
+/app/gplay/release/
 /captures
 .externalNativeBuild
 .cxx

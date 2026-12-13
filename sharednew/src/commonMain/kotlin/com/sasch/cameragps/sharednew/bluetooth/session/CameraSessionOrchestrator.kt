@@ -18,6 +18,7 @@ import com.sasch.cameragps.sharednew.bluetooth.transport.BlePeripheralTransport
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleTransportEvent
 import com.sasch.cameragps.sharednew.database.devices.CameraDeviceDAO
 import com.sasch.cameragps.sharednew.remote.ShutterControls
+import com.sasch.cameragps.sharednew.remote.wifi.BleSessionEnded
 import com.sasch.cameragps.sharednew.remote.wifi.CameraWifiCredentials
 import com.sasch.cameragps.sharednew.remote.wifi.SonyWifiBootstrap
 import com.sasch.cameragps.sharednew.remote.wifi.WifiRemoteConnectException
@@ -67,6 +68,7 @@ class CameraSessionOrchestrator(
     val registry = CameraSessionRegistry()
 
     // Buffer transitions that arrive while the CC08 write is still in flight.
+    // Cancel on disconnect to discard buffered statuses from the old session.
     private val wifiStatusUpdates = mutableMapOf<String, Channel<ByteArray>>()
 
     private val queue: BleOperationQueue =
@@ -235,7 +237,7 @@ class CameraSessionOrchestrator(
 
     fun clearDevice(identifier: String) {
         val id = identifier.uppercase()
-        wifiStatusUpdates.remove(id)?.cancel()
+        wifiStatusUpdates.remove(id)?.cancel(BleSessionEnded())
         autoCorrection.clear(id)
         timeSync.clear(id)
         queue.cancelOperations(id, "session cleared")
@@ -245,8 +247,9 @@ class CameraSessionOrchestrator(
     }
 
     fun shutdownAll() {
-        wifiStatusUpdates.values.forEach { it.cancel() }
+        val updates = wifiStatusUpdates.values.toList()
         wifiStatusUpdates.clear()
+        updates.forEach { it.cancel(BleSessionEnded()) }
         autoCorrection.clearAll()
         timeSync.clearAll()
         sessionCoordinator.clearAllSessions()
