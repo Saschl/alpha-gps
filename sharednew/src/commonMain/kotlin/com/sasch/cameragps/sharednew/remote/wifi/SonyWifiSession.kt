@@ -89,6 +89,7 @@ private class SonyWifiConnection(
             store
         )
         val shutter = SonyPtpShutter(ptp.commands, ready, ptp.events)
+        val selfTimer = SonySelfTimer(ptp.commands, ready)
         val preview = SonyLiveViewStream(ptp.commands, ready, ptp.events, http)
         val endpoint = SonyLiveViewEndpointResolver(ptp.commands, ready)
 
@@ -164,9 +165,14 @@ private class SonyWifiConnection(
 
     override suspend fun capture(): WifiCaptureStatus = captureWithBulb(null)
 
+    override suspend fun readSelfTimer() = current?.selfTimer?.read()
+    override suspend fun setSelfTimer(seconds: Int) =
+        current?.selfTimer?.select(seconds) == true
+
     private suspend fun captureWithBulb(exposure: BulbExposure?): WifiCaptureStatus {
         if (!canCapture) return WifiCaptureStatus.Rejected
-        return when (checkNotNull(current).shutter.captureStill(exposure)) {
+        val session = checkNotNull(current)
+        return when (session.shutter.captureStill(exposure, session.selfTimer.selectedSeconds)) {
             SonyPtpCaptureResult.CaptureEventObserved -> WifiCaptureStatus.Captured
             SonyPtpCaptureResult.StoppedBeforeExposure -> WifiCaptureStatus.Idle
             is SonyPtpCaptureResult.Rejected, SonyPtpCaptureResult.Unsupported -> WifiCaptureStatus.Rejected

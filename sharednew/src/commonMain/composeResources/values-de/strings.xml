@@ -479,6 +479,16 @@
     <string name="bulb_finished">Timer beendet</string>
     <string name="bulb_uncertain">Belichtungsstatus unklar. Vor einer weiteren Aufnahme die Kamera prüfen.</string>
     <string name="bulb_failed">Belichtung konnte nicht gestartet werden.</string>
+    <string name="self_timer_title">Selbstauslöser</string>
+    <string name="self_timer_label">Selbstauslöser %1$d s</string>
+    <string name="self_timer_duration">Verzögerung in Sekunden (0–600)</string>
+    <string name="self_timer_set">Verzögerung setzen</string>
+    <string name="self_timer_stop">Timer abbrechen</string>
+    <string name="self_timer_countdown">Auslösung in %1$d Sekunden</string>
+    <string name="self_timer_off_note">Aus: Die Kamera löst sofort aus, sobald du auf den Auslöser tippst.</string>
+    <string name="self_timer_camera_note">Die Kamera nutzt ihren eigenen Selbstauslöser über %1$d Sekunden, der Auslöser kommt daher sofort.</string>
+    <string name="self_timer_app_note">Diese App zählt %1$d Sekunden herunter und veranlasst dann die Kamera zum Auslösen.</string>
+    <string name="self_timer_options">Die Kamera bietet: %1$s</string>
     <string name="wifi_remote_hold_hint">Tippen zum Auslösen. Für Bulb gedrückt halten, zum Beenden loslassen. Kamera auf BULB stellen.</string>
     <string name="wifi_remote_photos">Fotos</string>
     <string name="wifi_remote_connection_options">Verbindungsoptionen</string>

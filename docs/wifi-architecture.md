@@ -186,6 +186,16 @@ presses and releases the shutter controls and subscribes for capture completion 
 press. Acceptance of a command is not proof that a photo completed. Missing confirmation produces
 `Uncertain`, and the app does not automatically retry a shutter command that may already have fired.
 
+The self timer has one control and two possible executors. At session start the controller reads
+the camera's drive mode through [SonySelfTimer][self-timer]; the values it reports become
+`WifiSelfTimerCapability.cameraSeconds`. A delay in that list is selected on the camera, so the
+shutter press starts the built-in countdown and the app only shows the delay. Any other delay is
+counted down by [SelfTimer][app-timer] before the shutter is pressed, and a camera that declines
+the drive-mode write falls back to the same app countdown. Camera-side selections stay on the
+camera after a shot or a disconnect, like other camera settings, because the next session reads
+them back. There is no countdown status in the protocol, so an app-side countdown is what the UI
+ticks. Cancelling it returns the capture state to idle without pressing the shutter.
+
 ## Browsing and switching sessions
 
 The entry point is `WifiRemoteController.browsePhotos()`. It calls
@@ -377,6 +387,7 @@ investigating that feature.
 | How does the phone join camera Wi-Fi?                         | [AutomaticWifiRemoteConnector][automatic], then [AndroidCameraNetworkRequest][android-network] or [IosCameraNetworkRequest][ios-network]. |
 | Where does live view start/stop?                              | [SonyLiveViewStream][liveview] and [CameraHttpTransport][http].                                                                           |
 | Why is a shutter command accepted but the UI uncertain?       | [SonyPtpShutter][shutter] and its capture-event wait.                                                                                     |
+| Where does the remote self timer live?                        | [SonySelfTimer][self-timer] selects the camera's drive mode; [SelfTimer][app-timer] counts app-side delays.                               |
 | Which browsing operations are supported?                      | [SonyImageTransfer][transfer], [SonyContentCatalog][catalog], [SonyMtpObjectInfo][mtp].                                                   |
 | Where are native sockets and gallery saves?                   | [Android platform files][android-dir] and [iOS platform files][ios-dir].                                                                  |
 
@@ -384,9 +395,10 @@ The [shared Wi-Fi tests][tests] are useful executable examples.
 `SonyWifiSessionTest` covers session replacement, cancellation, and preserving network ownership;
 `WifiRemoteControllerTest` covers UI-facing lifetimes;
 `SonyPtpInitializerTest` covers mode selection; `SonyLiveViewStreamTest` covers preview control
-cleanup; and `SonyImageTransferTest` covers download behavior. The Android camera simulator
-currently covers remote/live-view flows, not gallery browsing/downloads. Fake-protocol tests do not
-establish real-camera compatibility.
+cleanup; `SonyImageTransferTest` covers download behavior; `SonySelfTimerTest` covers drive-mode
+datasets and the value written for a delay; and `SelfTimerTest` covers the app-side countdown. The
+Android camera simulator currently covers remote/live-view flows, not gallery browsing/downloads.
+Fake-protocol tests do not establish real-camera compatibility.
 
 For on-device investigation, use the [Android testing guide](wifi-remote-android-testing.md). Useful
 log stages are `Wi-Fi remote attempt=…`, `Wi-Fi PTP switching to …`,
@@ -405,6 +417,8 @@ initialization, and preview layers respectively.
 [endpoint]: ../sharednew/src/commonMain/kotlin/com/sasch/cameragps/sharednew/remote/wifi/SonyLiveViewEndpointResolver.kt
 [http]: ../sharednew/src/commonMain/kotlin/com/sasch/cameragps/sharednew/remote/wifi/CameraHttpTransport.kt
 [shutter]: ../sharednew/src/commonMain/kotlin/com/sasch/cameragps/sharednew/remote/wifi/SonyPtpShutter.kt
+[self-timer]: ../sharednew/src/commonMain/kotlin/com/sasch/cameragps/sharednew/remote/wifi/SonySelfTimer.kt
+[app-timer]: ../sharednew/src/commonMain/kotlin/com/sasch/cameragps/sharednew/remote/SelfTimer.kt
 [transfer]: ../sharednew/src/commonMain/kotlin/com/sasch/cameragps/sharednew/remote/wifi/SonyImageTransfer.kt
 [catalog]: ../sharednew/src/commonMain/kotlin/com/sasch/cameragps/sharednew/remote/wifi/SonyContentCatalog.kt
 [mtp]: ../sharednew/src/commonMain/kotlin/com/sasch/cameragps/sharednew/remote/wifi/SonyMtpObjectInfo.kt

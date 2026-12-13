@@ -7,8 +7,11 @@ import com.sasch.cameragps.sharednew.bluetooth.BleSessionPhase
 import com.sasch.cameragps.sharednew.bluetooth.session.CameraSessionRegistry
 import com.sasch.cameragps.sharednew.remote.BulbExposure
 import com.sasch.cameragps.sharednew.remote.BulbPhase
+import com.sasch.cameragps.sharednew.remote.SelfTimerControls
+import com.sasch.cameragps.sharednew.remote.SelfTimerDelay
 import com.sasch.cameragps.sharednew.remote.ShutterControls
 import com.sasch.cameragps.sharednew.remote.bulbDurationSeconds
+import com.sasch.cameragps.sharednew.remote.selfTimerDurationSeconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +67,12 @@ internal interface WifiRemoteConnection {
     val images: Flow<ImageBitmap>
     val lost: Flow<Unit>
     suspend fun capture(): WifiCaptureStatus
+
+    /** Delays this camera runs by itself plus the one it uses now; null when it cannot say. */
+    suspend fun readSelfTimer(): WifiSelfTimerCapability? = null
+
+    /** Selects the camera's own delay; 0 turns it off. */
+    suspend fun setSelfTimer(seconds: Int): Boolean = false
     suspend fun turnOffWifi(): WifiShutdownStatus = WifiShutdownStatus.NotRequested
     suspend fun close()
 }
@@ -108,7 +117,7 @@ class WifiRemoteController internal constructor(
     private val releaseControls: (String) -> Unit,
     private val automaticConnector: WifiAutomaticConnector? = null,
     private val manualSetupConnector: WifiManualSetupConnector? = null,
-) : ShutterControls {
+) : ShutterControls, SelfTimerControls {
     private val log = logging()
     private var attempt = 0
     val supportsAutomaticConnection get() = automaticConnector != null
@@ -128,9 +137,13 @@ class WifiRemoteController internal constructor(
     private var activeConnection: WifiRemoteConnection? = null
     private var previewJob: Job? = null
     private var photoJob: Job? = null
-    private var captureRequests: Channel<BulbExposure?>? = null
+    private var captureRequests: Channel<CaptureRequest>? = null
     private var bulbExposure: BulbExposure? = null
+    private var selfTimerDelay: SelfTimerDelay? = null
     private var manualJoin: CompletableDeferred<Unit>? = null
+
+    /** One queued shutter request plus any delay the phone still has to count down for it. */
+    private class CaptureRequest(val exposure: BulbExposure?, val countdown: SelfTimerDelay?)
 
     fun connect(identifier: String, host: String) {
         start(identifier, WifiRemotePhase.OpeningSession) { _, sessionScope ->
@@ -236,6 +249,14 @@ class WifiRemoteController internal constructor(
         if (_owner.value != id || state.phase != WifiRemotePhase.Ready || !state.canCaptureStill ||
             state.capture == WifiCaptureStatus.Shooting || state.photoBrowser.open || photoJob != null
         ) return false
+        // A delay the camera owns is already set there; only an app delay has to be counted here.
+        val countdown = state.selfTimer.takeIf { it.seconds > 0 && !it.usesCamera }
+            ?.let {
+                SelfTimerDelay(
+                    seconds = it.seconds,
+                    publish = { left: Int -> publishCountdown(id, left) },
+                )
+            }
         registry.updateWifiRemote(
             id,
             state.copy(
@@ -244,14 +265,78 @@ class WifiRemoteController internal constructor(
             )
         )
         bulbExposure = exposure
+        selfTimerDelay = countdown
         exposure?.phase(BulbPhase.Starting)
-        if (captureRequests?.trySend(exposure)?.isSuccess != true) {
+        if (captureRequests?.trySend(CaptureRequest(exposure, countdown))?.isSuccess != true) {
             registry.updateWifiRemote(id, state)
             bulbExposure = null
+            selfTimerDelay = null
             exposure?.phase(BulbPhase.Failed)
             return false
         }
         return true
+    }
+
+    override fun selectSelfTimer(identifier: String, seconds: Int) {
+        require(seconds in 0..selfTimerDurationSeconds.last) { "Unsupported self timer delay" }
+        val id = identifier.uppercase()
+        val state = registry.get(id)?.wifiRemote ?: return
+        val connection = activeConnection ?: return
+        if (_owner.value != id || state.phase != WifiRemotePhase.Ready || state.selfTimer.pending ||
+            state.capture == WifiCaptureStatus.Shooting || state.photoBrowser.open || photoJob != null
+        ) return
+        val onCamera = seconds in state.selfTimer.cameraSeconds
+        scope.launch {
+            var usesCamera = onCamera
+            if (onCamera) {
+                if (!writeSelfTimer(connection, seconds)) {
+                    log.w { "Wi-Fi remote attempt=$attempt camera declined $seconds seconds; counting it down in the app" }
+                    usesCamera = false
+                }
+            } else if (state.selfTimer.usesCamera) {
+                // The camera still runs its own delay, so counting one down here would delay twice.
+                if (!writeSelfTimer(connection, 0))
+                    log.w { "Wi-Fi remote attempt=$attempt camera kept its own self timer" }
+                else updateReady(id) {
+                    it.copy(selfTimer = it.selfTimer.copy(
+                        seconds = seconds, usesCamera = false, countingDown = 0
+                    ))
+                }
+                return@launch
+            }
+            updateReady(id) {
+                it.copy(selfTimer = it.selfTimer.copy(
+                    seconds = seconds, usesCamera = usesCamera, countingDown = 0
+                ))
+            }
+        }
+    }
+
+    override fun stopSelfTimer(identifier: String) {
+        if (_owner.value.equals(identifier, true)) selfTimerDelay?.stop()
+    }
+
+    private suspend fun writeSelfTimer(connection: WifiRemoteConnection, seconds: Int): Boolean = try {
+        connection.setSelfTimer(seconds)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun publishCountdown(id: String, seconds: Int) {
+        updateReady(id) { it.copy(selfTimer = it.selfTimer.copy(countingDown = seconds)) }
+    }
+
+    /** Counts an app-side delay down; false when it was cancelled before reaching the shutter. */
+    private suspend fun awaitCountdown(id: String, countdown: SelfTimerDelay): Boolean {
+        val fired = try {
+            countdown.countDown()
+        } finally {
+            selfTimerDelay = null
+        }
+        if (!fired) updateReady(id) { it.copy(capture = WifiCaptureStatus.Idle) }
+        return fired
     }
 
     fun browsePhotos(
@@ -584,7 +669,7 @@ class WifiRemoteController internal constructor(
                 val opened = open(id, this)
                 connection = opened
                 log.i { "Wi-Fi remote attempt=$attempt ready; starting live view" }
-                val requests = Channel<BulbExposure?>(Channel.RENDEZVOUS)
+                val requests = Channel<CaptureRequest>(Channel.RENDEZVOUS)
                 captureRequests = requests
                 registry.updateWifiRemote(id, WifiRemoteState(phase = WifiRemotePhase.Ready,
                     canCaptureStill = opened.canCapture, cameraName = opened.cameraName,
@@ -600,14 +685,28 @@ class WifiRemoteController internal constructor(
                 sessionScope = this
                 activeConnection = opened
                 startPreview(id, opened, this)
+                launch {
+                    // The camera may already be set to a self timer; the control has to show that.
+                    opened.readSelfTimer()?.let { camera ->
+                        updateReady(id) {
+                            it.copy(selfTimer = it.selfTimer.copy(
+                                cameraSeconds = camera.cameraSeconds,
+                                seconds = camera.selectedSeconds,
+                                usesCamera = camera.selectedSeconds > 0,
+                            ))
+                        }
+                    }
+                }
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     var confirmationTimer: Job? = null
-                    for (exposure in requests) {
+                    for (request in requests) {
                         confirmationTimer?.cancel()
+                        val exposure = request.exposure
                         if (exposure != null) {
                             previewJob?.cancelAndJoin()
                             updateReady(id) { it.copy(hasLiveView = false, preview = WifiPreviewStatus.Paused) }
                         }
+                        if (request.countdown != null && !awaitCountdown(id, request.countdown)) continue
                         val result = try {
                             if (exposure == null) opened.capture() else opened.captureBulb(exposure)
                         } catch (cancelled: CancellationException) {
@@ -649,6 +748,7 @@ class WifiRemoteController internal constructor(
         finally {
             bulbExposure?.phase(BulbPhase.Uncertain)
             bulbExposure = null
+            selfTimerDelay = null
             sessionScope = null
             activeConnection = null
             previewJob = null

@@ -1,7 +1,16 @@
 package com.sasch.cameragps.sharednew.remote.wifi
 
-internal data class SonyCameraProperty(val enabled: Boolean, val value: Long?, val stringValue: String? = null) {
-    override fun toString() = "SonyCameraProperty(enabled=$enabled, value=$value, stringValue=redacted)"
+internal data class SonyCameraProperty(
+    val enabled: Boolean,
+    val value: Long?,
+    val stringValue: String? = null,
+    /** Width the camera used for [value]; a write request has to encode the same width. */
+    val valueBytes: Int = 0,
+    /** Values from the camera's enumerated forms; empty when it publishes none. */
+    val options: List<Long> = emptyList(),
+) {
+    override fun toString() =
+        "SonyCameraProperty(enabled=$enabled, value=$value, stringValue=redacted, options=${options.size})"
 }
 
 /** Unselected strings and arrays are consumed without decoding. */
@@ -74,20 +83,34 @@ internal object SonyCameraProperties {
                 value(kind)
                 val text = if (kind == 0xffff && code in selectedStrings) stringValue() else null
                 val current = if (text == null) value(kind) else null
+                var options: List<Long>? = null
                 when (number(1).toInt()) {
                     0 -> Unit
                     1 -> repeat(3) { value(kind) }
-                    2 -> repeat(2) {
-                        val options = number(2).toInt()
-                        require(options <= 4096) { "Too many camera property values" }
-                        repeat(options) { value(kind) }
+                    2 -> {
+                        // Only requested codes keep their allowed values; a full list of them is
+                        // how a camera advertises choices such as its self-timer delays.
+                        val collected = if (code in selected) mutableListOf<Long>() else null
+                        repeat(2) {
+                            val count = number(2).toInt()
+                            require(count <= 4096) { "Too many camera property values" }
+                            repeat(count) {
+                                val option = value(kind)
+                                if (collected != null && option != null) collected += option
+                            }
+                        }
+                        options = collected
                     }
 
                     else -> error("Unsupported camera property form")
                 }
                 if (code in selected || code in selectedStrings) {
                     require(seen.add(code)) { "Duplicate camera property" }
-                    properties[code] = SonyCameraProperty(enabled in 1L..2L, current, text)
+                    properties[code] = SonyCameraProperty(
+                        enabled in 1L..2L, current, text,
+                        if (current != null) scalarSize(kind) else 0,
+                        options.orEmpty(),
+                    )
                 }
             }
         }

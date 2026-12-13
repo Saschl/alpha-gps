@@ -499,6 +499,16 @@
     <string name="bulb_finished">Timer finished</string>
     <string name="bulb_uncertain">Exposure status is uncertain. Check the camera before starting again.</string>
     <string name="bulb_failed">Could not start exposure.</string>
+    <string name="self_timer_title">Self-timer</string>
+    <string name="self_timer_label">Self-timer %1$d s</string>
+    <string name="self_timer_duration">Delay seconds (0–600)</string>
+    <string name="self_timer_set">Set delay</string>
+    <string name="self_timer_stop">Cancel timer</string>
+    <string name="self_timer_countdown">Shooting in %1$d seconds</string>
+    <string name="self_timer_off_note">Off: the camera shoots as soon as you press the shutter.</string>
+    <string name="self_timer_camera_note">The camera runs its own %1$d-second self timer, so the shutter fires right away.</string>
+    <string name="self_timer_app_note">This app counts %1$d seconds down and then tells the camera to shoot.</string>
+    <string name="self_timer_options">The camera offers: %1$s</string>
     <string name="wifi_remote_hold_hint">Tap to shoot. Hold for Bulb; release to stop. Camera must be set to BULB.</string>
     <string name="wifi_remote_photos">Photos</string>
     <string name="wifi_remote_connection_options">Connection options</string>

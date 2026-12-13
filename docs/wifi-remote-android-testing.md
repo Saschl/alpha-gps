@@ -133,3 +133,37 @@ Current bounds: 20 photos/page, at most 100,000 cached records, 512 MiB/file, 51
 chunks, five-minute download deadline. The version-4 browser currently targets card slot 1. No
 background transfer, batch download, automatic post-capture saving, or iOS networking/storage
 integration is included.
+
+## Remote self timer (new; hardware validation pending)
+
+The Wi-Fi shutter path now offers one self-timer control (added 2026-12-14). It prefers the
+camera's own drive mode and counts down in the app when the camera cannot run the delay, so the
+test has to show which path was used.
+
+1. Connect for remote shooting and open the timer control. The button shows the delay that is
+   already set on the camera, the dialog field starts with the same number, and its note says
+   whether the camera or this app will run the delay. Note which delays the camera offers; the
+   app maps 2, 5 and 10 seconds onto its own timer values and counts anything else down itself.
+2. Select a camera-side delay, press the shutter, and time the shot. The camera should count down
+   by itself: its lamp/beep behaves as it does when the delay is set on the camera, and the phone
+   shows the delay without a matching countdown. Check that the photo is taken once.
+3. Select a delay the camera does not offer and press the shutter. The phone counts down, and the
+   shot fires when it reaches zero. **Cancel timer** must stop the countdown without pressing the
+   shutter, and so must disconnecting or losing the camera network. Backgrounding the app or
+   letting the screen switch off must not stop it — a self timer has to survive the phone being
+   put down — while leaving the Wi-Fi remote screen ends the session and its countdown. The camera
+   must stay on single shot.
+4. Switch from a camera-side delay to another delay or to `0` (off). The camera must not add a
+   second delay, so the next shot uses only the new setting. If the log says the camera kept its
+   own self timer, report it and check what the camera does on the next press.
+5. Press the shutter twice with the same camera-side delay. Both shots must be delayed: the value
+   stays on the camera between captures, and the app must not send an extra delay. Disconnect and
+   connect again; the timer button should show the camera's delay again, because the app reads it
+   back instead of assuming single shot.
+6. Repeat step 2 while the camera is restricted: card absent, movie mode, or another remote app
+   connected. A rejected drive-mode write should count the same delay down in the app rather than
+   lose it, and the log records `camera declined … counting it down in the app`.
+
+For the protocol side, `tools/sony_wifi_probe/probe.py --drive-mode-seconds 5 --capture-once`
+reports the drive-mode property before and after the write. Send `negotiation.diagnostics` and
+report whether the camera really counted down.

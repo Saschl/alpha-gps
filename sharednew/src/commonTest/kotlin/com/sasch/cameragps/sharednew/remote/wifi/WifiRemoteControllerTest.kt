@@ -173,6 +173,19 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
             captures++
             return try { result.await() } finally { cleanup += "capture" }
         }
+        var selfTimerCapability: WifiSelfTimerCapability? = null
+        var selfTimerReads = 0
+        val selfTimerWrites = mutableListOf<Int>()
+        var selfTimerWritesAccepted = true
+        override suspend fun readSelfTimer(): WifiSelfTimerCapability? {
+            selfTimerReads++
+            return selfTimerCapability
+        }
+
+        override suspend fun setSelfTimer(seconds: Int): Boolean {
+            selfTimerWrites += seconds
+            return selfTimerWritesAccepted
+        }
         override suspend fun close() { cleanup += "connection" }
         override suspend fun turnOffWifi(): WifiShutdownStatus {
             if (!shutdownEnabled) return WifiShutdownStatus.NotRequested
@@ -1987,6 +2000,176 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
         connection.failBrowserExit = false
         controller.closeAndJoin()
         assertEquals(1, connection.cleanup.count { it == "preview" })
+    }
+
+    @Test
+    fun readySessionShowsTheSelfTimerTheCameraAlreadyRuns() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection().apply {
+            selfTimerCapability = WifiSelfTimerCapability(listOf(2, 5, 10), 5)
+        }
+        val controller =
+            WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        runCurrent()
+        val timer = { registry.get("camera")!!.wifiRemote.selfTimer }
+        assertEquals(1, connection.selfTimerReads)
+        assertEquals(listOf(2, 5, 10), timer().cameraSeconds)
+        assertEquals(5, timer().seconds)
+        assertTrue(timer().usesCamera)
+        // The camera runs its own delay, so the shutter request goes out without a phone countdown.
+        assertTrue(controller.capture("camera"))
+        runCurrent()
+        assertEquals(1, connection.captures)
+        assertTrue(connection.selfTimerWrites.isEmpty())
+        assertEquals(0, timer().countingDown)
+        controller.closeAndJoin()
+    }
+
+    @Test
+    fun appCountdownHoldsTheShutterUntilItRunsOut() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection()
+        val controller =
+            WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        runCurrent()
+        controller.selectSelfTimer("camera", 5)
+        runCurrent()
+        assertTrue(connection.selfTimerWrites.isEmpty())
+        assertEquals(WifiSelfTimerState(seconds = 5), registry.get("camera")!!.wifiRemote.selfTimer)
+        assertTrue(controller.capture("camera"))
+        runCurrent()
+        assertEquals(0, connection.captures)
+        assertEquals(5, registry.get("camera")!!.wifiRemote.selfTimer.countingDown)
+        assertEquals(WifiCaptureStatus.Shooting, registry.get("camera")!!.wifiRemote.capture)
+        assertFalse(controller.capture("camera"))
+        assertFalse(controller.startBulbTimer("camera", 5))
+        controller.selectSelfTimer("camera", 10)
+        runCurrent()
+        assertEquals(5, registry.get("camera")!!.wifiRemote.selfTimer.seconds)
+        advanceTimeBy(4_999)
+        runCurrent()
+        assertEquals(0, connection.captures)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(1, connection.captures)
+        assertEquals(0, registry.get("camera")!!.wifiRemote.selfTimer.countingDown)
+        controller.closeAndJoin()
+    }
+
+    @Test
+    fun cancellingTheCountdownLeavesTheShutterIdleAndKeepsTheDelay() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection()
+        val controller =
+            WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        runCurrent()
+        controller.selectSelfTimer("camera", 8)
+        runCurrent()
+        assertTrue(controller.capture("camera"))
+        runCurrent()
+        advanceTimeBy(2_000)
+        runCurrent()
+        controller.stopSelfTimer("camera")
+        runCurrent()
+        assertEquals(0, connection.captures)
+        assertEquals(WifiCaptureStatus.Idle, registry.get("camera")!!.wifiRemote.capture)
+        assertEquals(0, registry.get("camera")!!.wifiRemote.selfTimer.countingDown)
+        assertEquals(8, registry.get("camera")!!.wifiRemote.selfTimer.seconds)
+        controller.capture("camera")
+        runCurrent()
+        assertEquals(0, connection.captures)
+        advanceTimeBy(8_000)
+        runCurrent()
+        assertEquals(1, connection.captures)
+        controller.closeAndJoin()
+    }
+
+    @Test
+    fun delaysTheCameraOffersGoToItsDriveModeAndClearWhenReplaced() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection().apply {
+            selfTimerCapability = WifiSelfTimerCapability(listOf(2, 5, 10), 0)
+        }
+        val controller =
+            WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        runCurrent()
+        controller.selectSelfTimer("camera", 5)
+        runCurrent()
+        assertEquals(listOf(5), connection.selfTimerWrites)
+        assertEquals(
+            WifiSelfTimerState(listOf(2, 5, 10), 5, usesCamera = true),
+            registry.get("camera")!!.wifiRemote.selfTimer
+        )
+        assertTrue(controller.capture("camera"))
+        runCurrent()
+        assertEquals(1, connection.captures)
+        connection.result.complete(WifiCaptureStatus.Captured)
+        runCurrent()
+        // A delay the camera does not list needs its own timer cleared and counted down here.
+        controller.selectSelfTimer("camera", 7)
+        runCurrent()
+        assertEquals(listOf(5, 0), connection.selfTimerWrites)
+        assertEquals(7, registry.get("camera")!!.wifiRemote.selfTimer.seconds)
+        assertFalse(registry.get("camera")!!.wifiRemote.selfTimer.usesCamera)
+        assertTrue(controller.capture("camera"))
+        runCurrent()
+        assertEquals(1, connection.captures)
+        advanceTimeBy(7_000)
+        runCurrent()
+        assertEquals(2, connection.captures)
+        controller.closeAndJoin()
+    }
+
+    @Test
+    fun aCameraThatDeclinesTheDelayIsCountedDownByTheApp() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection().apply {
+            selfTimerCapability = WifiSelfTimerCapability(listOf(5), 0)
+            selfTimerWritesAccepted = false
+        }
+        val controller =
+            WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        runCurrent()
+        controller.selectSelfTimer("camera", 5)
+        runCurrent()
+        assertEquals(listOf(5), connection.selfTimerWrites)
+        assertEquals(
+            WifiSelfTimerState(listOf(5), 5),
+            registry.get("camera")!!.wifiRemote.selfTimer
+        )
+        assertTrue(controller.capture("camera"))
+        runCurrent()
+        assertEquals(0, connection.captures)
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(1, connection.captures)
+        controller.closeAndJoin()
+    }
+
+    @Test
+    fun aCameraThatWillNotGiveItsTimerBackStaysCameraControlled() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection().apply {
+            selfTimerCapability = WifiSelfTimerCapability(listOf(2, 5, 10), 10)
+            selfTimerWritesAccepted = false
+        }
+        val controller =
+            WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        runCurrent()
+        assertEquals(10, registry.get("camera")!!.wifiRemote.selfTimer.seconds)
+        controller.selectSelfTimer("camera", 3)
+        runCurrent()
+        assertEquals(listOf(0), connection.selfTimerWrites)
+        // Counting down here as well would delay twice, so the camera delay stays visible.
+        assertEquals(10, registry.get("camera")!!.wifiRemote.selfTimer.seconds)
+        assertTrue(registry.get("camera")!!.wifiRemote.selfTimer.usesCamera)
+        controller.closeAndJoin()
     }
 
 }

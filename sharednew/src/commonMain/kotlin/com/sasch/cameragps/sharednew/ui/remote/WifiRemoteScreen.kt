@@ -434,6 +434,7 @@ fun WifiRemoteScreen(viewModel: WifiRemoteViewModel, onConnect: (String) -> Unit
                         bulb = sessions[id]?.bulbTimer ?: BulbTimerState(),
                         shutter = controller,
                         onBrowsePhotos = { controller.browsePhotos(id) },
+                        timer = controller,
                     )
                     if (busy && !ready) OutlinedButton(
                         onClick = { controller.disconnect(id) },

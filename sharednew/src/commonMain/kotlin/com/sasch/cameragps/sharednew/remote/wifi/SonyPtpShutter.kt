@@ -36,8 +36,13 @@ internal class SonyPtpShutter(
     private val capabilities: SonyPtpInitializationResult.Ready,
     private val events: PtpIpEventMonitor? = null,
     private val halfPressHoldMs: Long = 500,
+    /** A 30-second shutter speed plus five seconds for the camera's confirmation. */
+    private val confirmationTimeoutMs: Long = 35_000,
 ) {
-    init { require(halfPressHoldMs in 0..2_000) }
+    init {
+        require(halfPressHoldMs in 0..2_000)
+        require(confirmationTimeoutMs > 0)
+    }
 
     private var captureInProgress = false // Called from the owning Main.immediate scope.
 
@@ -48,7 +53,10 @@ internal class SonyPtpShutter(
             byteArrayOf(if (down) 2 else 1, 0), operationTimeoutMs = if (down) 15_000 else 3_000)
     }
 
-    suspend fun captureStill(bulb: BulbExposure? = null): SonyPtpCaptureResult {
+    suspend fun captureStill(
+        bulb: BulbExposure? = null,
+        cameraDelaySeconds: Int = 0,
+    ): SonyPtpCaptureResult {
         if (!capabilities.deviceInfo.supports(SonyPtpOperation.SDIO_CONTROL_DEVICE) ||
             !capabilities.extendedInfo.supportsControl(SonyPtpControlCode.HALF_PRESS) ||
             !capabilities.extendedInfo.supportsControl(SonyPtpControlCode.FULL_PRESS)) {
@@ -57,13 +65,13 @@ internal class SonyPtpShutter(
         if (captureInProgress) return SonyPtpCaptureResult.Busy
         captureInProgress = true
         return try {
-            pressAndRelease(bulb)
+            pressAndRelease(bulb, cameraDelaySeconds.coerceAtLeast(0))
         } finally {
             captureInProgress = false
         }
     }
 
-    private suspend fun pressAndRelease(bulb: BulbExposure?): SonyPtpCaptureResult =
+    private suspend fun pressAndRelease(bulb: BulbExposure?, cameraDelaySeconds: Int): SonyPtpCaptureResult =
         coroutineScope {
         var halfMayBePressed = false
         var fullMayBePressed = false
@@ -82,8 +90,12 @@ internal class SonyPtpShutter(
                     if (bulb?.stopRequested == true) return@attempt SonyPtpCaptureResult.StoppedBeforeExposure
                     captureEvent = events?.let { monitor ->
                         async(start = CoroutineStart.UNDISPATCHED) {
-                            if (bulb == null) monitor.awaitCapture()
-                            else monitor.awaitCapture((bulb.seconds * 2L + 30) * 1000)
+                            // The camera confirms only after its own self timer has run down.
+                            if (bulb == null)
+                                monitor.awaitCapture(confirmationTimeoutMs + cameraDelaySeconds * 1_000L)
+                            else monitor.awaitCapture(
+                                (bulb.seconds * 2L + 30 + cameraDelaySeconds) * 1_000L
+                            )
                         }
                     }
                     fullMayBePressed = true

@@ -742,3 +742,48 @@ shutter button to start, then release or move off the button to stop. A short ta
 keeps the ordinary single-shot behavior. The hold uses the same exposure path,
 with a one-hour maximum, and releases on gesture cancellation or preview exit.
 Busy-state recomposition must not restart its pointer handler and release early.
+
+## Still self timer: the camera's own drive mode, from APK sources (2026-12-14)
+
+Bluetooth has no self-timer command, so a remote self timer must be built on the
+Wi-Fi protocol. Both decompiled Sony apps select it as a value of the standard
+still drive-mode property rather than through a separate timer command.
+
+From `artifacts/sony/imaging-edge` (the same values appear in `artifacts/sony/creators`):
+
+- `EnumDevicePropCode` names `StillCaptureMode` as `20499` (`0x5013`), the standard
+  PTP drive-mode property code.
+- `EnumStillCaptureMode` declares `Normal = 1`, `SelfTimer5sec = 229379` (`0x38003`),
+  `SelfTimer10sec = 229380` (`0x38004`) and `SelfTimer2sec = 229381` (`0x38005`).
+  The timer values are numbered by category, so they are not ordered by delay.
+  `EnumStillCaptureModeCategory.SelfTimer` groups exactly these three; longer and
+  continuous-with-timer values exist in other categories and are not offered.
+- `DriveModeSettingController` and `DriveModeSettingDataset` build the app's drive-mode
+  menu from the property's enumerated values, so the app only offers delays that the
+  camera reported for `0x5013`.
+- Reading goes through `SDIO_GetAllExtDevicePropInfo` (`0x9209`). Each record ends with a
+  form flag; form 2 carries two counted value lists, which is how an enum property such as
+  `0x5013` publishes its allowed values. The record's data type also fixes the value width.
+- Writing goes through `PtpIpClient.setDeviceProperty`, which adds one
+  `SDIO_SetExtDevicePropValue` (`0x9205`) transaction with `[propCode]` as its only
+  operand and the value as a data-out payload. The payload comes from
+  `zzkj.getBytes(EnumDataType, value)`: one, two or four little-endian bytes chosen by
+  the property's reported type, not a fixed width.
+- Neither app, nor the event lists in `EnumEventRooter`, expose a still-capture countdown
+  status. There is nothing to poll or subscribe to while the camera counts down, so the
+  app draws its own countdown alongside the camera-side delay.
+
+The implementation is `SonySelfTimer` in `sharednew`, which reads the property, keeps the
+reported value width and allowed values, and writes the selected delay. Capability is
+gated on `0x5013` appearing in the extended device-property info plus its enum option
+list, deliberately not on the `0x9205` operation flag: a camera may advertise the write
+without offering any timer value. Delays the camera does not offer are counted down by the
+app instead (`SelfTimer.kt`), and a declined drive-mode write falls back to that countdown
+rather than losing the delay. The selected value is left on the camera, like any other
+camera setting.
+
+No camera has confirmed this path yet. `tools/sony_wifi_probe/probe.py --drive-mode-seconds
+2|5|10` reads `0x5013`, reports its type, current value and enumerated values, writes the
+requested value in the reported width, and reads it back; combine it with `--capture-once`
+to see the capture event arrive about the selected delay later than in a single-shot run.
+Until such a report exists, the camera-side half of the feature is protocol-derived only.

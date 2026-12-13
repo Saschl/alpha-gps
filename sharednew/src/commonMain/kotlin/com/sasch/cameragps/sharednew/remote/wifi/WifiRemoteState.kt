@@ -63,6 +63,35 @@ data class WifiCameraPhoto(
     val captureId: String? = null,
 )
 
+/** What the camera can delay by itself, as read from its drive-mode property. */
+data class WifiSelfTimerCapability(
+    val cameraSeconds: List<Int> = emptyList(),
+    val selectedSeconds: Int = 0,
+)
+
+/**
+ * Delay between the shutter request and the exposure. Either the camera runs it, or the phone
+ * counts it down and only then asks the camera for the photo.
+ */
+data class WifiSelfTimerState(
+    /** Delays this camera offers through its own drive mode, ascending. */
+    val cameraSeconds: List<Int> = emptyList(),
+    /** Selected delay, 0 when the timer is off. */
+    val seconds: Int = 0,
+    /** The camera counts the selected delay down itself. */
+    val usesCamera: Boolean = false,
+    /** Seconds left while the phone is counting down, 0 when nothing is pending. */
+    val countingDown: Int = 0,
+) {
+    val active: Boolean get() = seconds > 0
+    val pending: Boolean get() = countingDown > 0
+
+    init {
+        require(seconds >= 0 && countingDown >= 0)
+        require(countingDown == 0 || !usesCamera) { "Only an app countdown is pending" }
+    }
+}
+
 data class WifiPhotoBrowserState(
     val open: Boolean = false,
     val loading: Boolean = false,
@@ -90,6 +119,7 @@ data class WifiRemoteState(
     val imageTransfer: WifiImageTransferState = WifiImageTransferState(),
     val wifiShutdown: WifiShutdownStatus = WifiShutdownStatus.NotRequested,
     val manualNetwork: CameraWifiCredentials? = null,
+    val selfTimer: WifiSelfTimerState = WifiSelfTimerState(),
 ) {
     init {
         require((phase == WifiRemotePhase.Failed) == (failure != null))

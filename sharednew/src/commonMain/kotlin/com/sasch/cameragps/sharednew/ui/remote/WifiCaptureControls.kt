@@ -26,7 +26,9 @@ import cameragps.sharednew.generated.resources.*
 import com.sasch.cameragps.sharednew.remote.bulbDurationSeconds
 import com.sasch.cameragps.sharednew.remote.BulbPhase
 import com.sasch.cameragps.sharednew.remote.BulbTimerState
+import com.sasch.cameragps.sharednew.remote.SelfTimerControls
 import com.sasch.cameragps.sharednew.remote.ShutterControls
+import com.sasch.cameragps.sharednew.remote.selfTimerDurationSeconds
 import com.sasch.cameragps.sharednew.remote.wifi.WifiCaptureStatus
 import com.sasch.cameragps.sharednew.remote.wifi.WifiRemoteState
 import org.jetbrains.compose.resources.stringResource
@@ -39,15 +41,24 @@ fun WifiCaptureControls(
     shutter: ShutterControls,
     onBrowsePhotos: () -> Unit,
     modifier: Modifier = Modifier,
+    timer: SelfTimerControls? = null,
 ) {
     var showTimer by rememberSaveable(identifier) { mutableStateOf(false) }
     var duration by rememberSaveable(identifier) { mutableStateOf("60") }
+    var showSelfTimer by rememberSaveable(identifier) { mutableStateOf(false) }
+    var delay by rememberSaveable(identifier) { mutableStateOf<String?>(null) }
     val seconds = duration.toIntOrNull()?.takeIf { it in bulbDurationSeconds }
+    val requestedDelay = delay?.toIntOrNull() ?: state.selfTimer.seconds
+    val delayIsValid = requestedDelay in 0..selfTimerDurationSeconds.last
+    val onCamera = requestedDelay in state.selfTimer.cameraSeconds
     val available =
         !bulb.active && state.capture != WifiCaptureStatus.Shooting && !state.imageTransfer.busy
+    val countingDown = state.selfTimer.pending
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
             if (bulb.active) BulbTimerStatus(bulb)
+            else if (countingDown)
+                Text(stringResource(Res.string.self_timer_countdown, state.selfTimer.countingDown))
             else when (state.capture) {
                 WifiCaptureStatus.Captured -> Text(stringResource(Res.string.wifi_remote_captured))
                 WifiCaptureStatus.Uncertain -> Text(stringResource(Res.string.wifi_remote_uncertain))
@@ -58,16 +69,27 @@ fun WifiCaptureControls(
         }
         Button(
             onClick = {
-                if (bulb.active) shutter.stopBulbTimer(identifier) else shutter.capture(identifier)
+                when {
+                    bulb.active -> shutter.stopBulbTimer(identifier)
+                    countingDown -> timer?.stopSelfTimer(identifier)
+                    else -> shutter.capture(identifier)
+                }
             },
-            enabled = if (bulb.active) bulb.canStop else available && state.canCaptureStill,
+            enabled = when {
+                bulb.active -> bulb.canStop
+                countingDown -> true
+                else -> available && state.canCaptureStill
+            },
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
                 stringResource(
-                    if (bulb.active) Res.string.bulb_stop
-                    else if (state.capture == WifiCaptureStatus.Shooting) Res.string.wifi_remote_shooting
-                    else Res.string.wifi_remote_capture
+                    when {
+                        bulb.active -> Res.string.bulb_stop
+                        countingDown -> Res.string.self_timer_stop
+                        state.capture == WifiCaptureStatus.Shooting -> Res.string.wifi_remote_shooting
+                        else -> Res.string.wifi_remote_capture
+                    }
                 )
             )
         }
@@ -78,6 +100,17 @@ fun WifiCaptureControls(
             if (state.canCaptureBulb) OutlinedButton(
                 onClick = { showTimer = true }, enabled = available, modifier = Modifier.weight(1f),
             ) { Text(stringResource(Res.string.bulb_title)) }
+            if (timer != null) OutlinedButton(
+                onClick = { delay = state.selfTimer.seconds.toString(); showSelfTimer = true },
+                enabled = available && !countingDown,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    if (state.selfTimer.active)
+                        stringResource(Res.string.self_timer_label, state.selfTimer.seconds)
+                    else stringResource(Res.string.self_timer_title)
+                )
+            }
         }
     }
     if (showTimer && !bulb.active) AlertDialog(
@@ -103,6 +136,50 @@ fun WifiCaptureControls(
         },
         dismissButton = {
             TextButton(onClick = { showTimer = false }) { Text(stringResource(Res.string.cancel)) }
+        },
+    )
+    if (showSelfTimer && timer != null && !countingDown) AlertDialog(
+        onDismissRequest = { showSelfTimer = false },
+        title = { Text(stringResource(Res.string.self_timer_title)) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                SelfTimerDurationField(delay.orEmpty()) { delay = it }
+                if (requestedDelay == 0) Text(
+                    stringResource(Res.string.self_timer_off_note),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                else Text(
+                    stringResource(
+                        if (onCamera) Res.string.self_timer_camera_note
+                        else Res.string.self_timer_app_note,
+                        requestedDelay
+                    ),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (state.selfTimer.cameraSeconds.isNotEmpty()) Text(
+                    stringResource(
+                        Res.string.self_timer_options, state.selfTimer.cameraSeconds.joinToString(", ")
+                    ),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (delayIsValid) {
+                        timer.selectSelfTimer(identifier, requestedDelay)
+                        showSelfTimer = false
+                    }
+                },
+                enabled = available && delayIsValid,
+            ) { Text(stringResource(Res.string.self_timer_set)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { showSelfTimer = false }) { Text(stringResource(Res.string.cancel)) }
         },
     )
 }
