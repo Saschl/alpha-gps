@@ -111,6 +111,8 @@ should work. GPS geotagging has been confirmed on these models:
 - [A7R III](https://github.com/Saschl/alpha-gps/issues/95#issuecomment-5609520240) — enable
   **Location Info. Link** in the camera menu.
 - [A7R V](https://github.com/Saschl/alpha-gps/issues/199)
+- [A7R VI](https://github.com/Saschl/alpha-gps/issues/368) — GPS geotagging, remote shutter and
+  time correction confirmed; Wi-Fi features did not work.
 - [A99 II](https://github.com/Saschl/alpha-gps/issues/294) — GPS confirmed; remote control, time
   correction and area adjustment were disabled in the report.
 - [A6400](https://github.com/Saschl/alpha-gps/issues/195)
@@ -119,6 +121,9 @@ should work. GPS geotagging has been confirmed on these models:
 - [A6700](https://github.com/Saschl/alpha-gps/issues/294)
 - [ZV-1](https://github.com/Saschl/alpha-gps/issues/100)
 - [ZV-E10](https://github.com/Saschl/alpha-gps/issues/67#issuecomment-3678222970)
+- [DSC-HX99 / DSC-RX10 IV](https://github.com/Saschl/alpha-gps/issues/376) — GPS geotagging and
+  automatic reconnection confirmed; the reporter notes the other features were not tested in
+  depth.
 
 These are user reports of geotagging, not a guarantee that every model supports remote shutter or
 all time-sync options. Wi-Fi-only models such as the
