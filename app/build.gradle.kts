@@ -10,7 +10,7 @@ plugins {
     alias(libs.plugins.jetbrains.compose)
     id("androidx.room")
     id("com.google.devtools.ksp")
-    id("io.sentry.android.gradle") version "6.28.0"
+    id("io.sentry.android.gradle") version "6.30.0"
 }
 
 room {
