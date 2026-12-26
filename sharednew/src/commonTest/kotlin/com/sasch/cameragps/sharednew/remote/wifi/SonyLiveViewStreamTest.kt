@@ -123,7 +123,10 @@ class SonyLiveViewStreamTest : WifiLoggingTest() {
         assertContentEquals(testJpeg(), frame.imageBytes)
         assertEquals(2, attempts)
         assertTrue(stream.closed)
-        assertEquals(listOf(0xd312 to 2, 0xd313 to 2, 0xd313 to 1, 0xd312 to 1), fixture.camera.controls)
+        assertEquals(
+            listOf(0xd312 to 1, 0xd313 to 2, 0xd313 to 1, 0xd312 to 1),
+            fixture.camera.controls
+        )
         fixture.close()
     }
 

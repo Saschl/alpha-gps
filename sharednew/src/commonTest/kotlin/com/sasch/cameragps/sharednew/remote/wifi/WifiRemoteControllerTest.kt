@@ -1101,6 +1101,40 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
     }
 
     @Test
+    fun stoppingBulbDuringTheSelfTimerResumesPreviewWithoutFiring() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection()
+        val controller =
+            WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        connection.liveFrames.send(PreviewBitmap())
+        runCurrent()
+        controller.selectSelfTimer("camera", 600)
+        runCurrent()
+        assertTrue(controller.startBulbTimer("camera", 30))
+        runCurrent()
+        fun state() = registry.get("camera")!!.wifiRemote
+        assertTrue(state().selfTimer.pending)
+        assertEquals(WifiPreviewStatus.Paused, state().preview)
+
+        controller.stopBulbTimer("camera")
+        runCurrent()
+        assertEquals(WifiCaptureStatus.Idle, state().capture)
+        assertEquals(BulbPhase.Idle, registry.get("camera")!!.bulbTimer.phase)
+        assertEquals(WifiSelfTimerState(seconds = 600), state().selfTimer)
+        val frame = PreviewBitmap()
+        connection.liveFrames.send(frame)
+        runCurrent()
+        assertSame(frame, controller.image.value)
+        assertEquals(WifiPreviewStatus.Streaming, state().preview)
+        advanceTimeBy(600.seconds)
+        runCurrent()
+        assertEquals(0, connection.captures)
+        assertTrue(controller.capture("camera"))
+        controller.closeAndJoin()
+    }
+
+    @Test
     fun networkLossDuringBulbClosesTheSessionWithoutRestartingPreview() = runTest {
         val registry = CameraSessionRegistry()
         val connection = Connection()

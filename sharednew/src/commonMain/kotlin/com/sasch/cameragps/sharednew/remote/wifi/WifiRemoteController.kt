@@ -240,7 +240,10 @@ class WifiRemoteController internal constructor(
     }
 
     override fun stopBulbTimer(identifier: String) {
-        if (_owner.value.equals(identifier, true)) bulbExposure?.stop()
+        if (!_owner.value.equals(identifier, true)) return
+        val exposure = bulbExposure ?: return
+        exposure.stop()
+        selfTimerDelay?.stop()
     }
 
     private fun requestCapture(identifier: String, exposure: BulbExposure?): Boolean {
@@ -326,17 +329,6 @@ class WifiRemoteController internal constructor(
 
     private fun publishCountdown(id: String, seconds: Int) {
         updateReady(id) { it.copy(selfTimer = it.selfTimer.copy(countingDown = seconds)) }
-    }
-
-    /** Counts an app-side delay down; false when it was cancelled before reaching the shutter. */
-    private suspend fun awaitCountdown(id: String, countdown: SelfTimerDelay): Boolean {
-        val fired = try {
-            countdown.countDown()
-        } finally {
-            selfTimerDelay = null
-        }
-        if (!fired) updateReady(id) { it.copy(capture = WifiCaptureStatus.Idle) }
-        return fired
     }
 
     fun browsePhotos(
@@ -706,8 +698,11 @@ class WifiRemoteController internal constructor(
                             previewJob?.cancelAndJoin()
                             updateReady(id) { it.copy(hasLiveView = false, preview = WifiPreviewStatus.Paused) }
                         }
-                        if (request.countdown != null && !awaitCountdown(id, request.countdown)) continue
-                        val result = try {
+                        val countdownCancelled = request.countdown?.countDown() == false
+                        selfTimerDelay = null
+                        val result = if (countdownCancelled) {
+                            WifiCaptureStatus.Idle
+                        } else try {
                             if (exposure == null) opened.capture() else opened.captureBulb(exposure)
                         } catch (cancelled: CancellationException) {
                             exposure?.phase(BulbPhase.Uncertain)
@@ -717,7 +712,8 @@ class WifiRemoteController internal constructor(
                         if (exposure != null) startPreview(id, opened, this@coroutineScope)
                         exposure?.phase(
                             when (result) {
-                                WifiCaptureStatus.Captured, WifiCaptureStatus.Idle -> BulbPhase.Finished
+                                WifiCaptureStatus.Idle -> BulbPhase.Idle
+                                WifiCaptureStatus.Captured -> BulbPhase.Finished
                                 WifiCaptureStatus.Rejected -> BulbPhase.Failed
                                 else -> BulbPhase.Uncertain
                             }

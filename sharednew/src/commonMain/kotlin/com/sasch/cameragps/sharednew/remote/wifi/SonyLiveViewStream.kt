@@ -3,10 +3,8 @@ package com.sasch.cameragps.sharednew.remote.wifi
 import androidx.compose.ui.graphics.ImageBitmap
 import com.diamondedge.logging.logging
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -62,7 +60,7 @@ internal class SonyLiveViewStream(
             }
             collecting = true
             var stream: SonyLiveViewByteStream? = null
-            var postviewAttempted = false
+            var postviewDisableAttempted = false
             var liveviewAttempted = false
             val eventWatcher = launch {
                 events.isClosed.first { it }
@@ -70,17 +68,11 @@ internal class SonyLiveViewStream(
             }
             try {
                 if (enableControls && capabilities.extendedInfo.supportsControl(POSTVIEW_ENABLE)) {
-                    postviewAttempted = true
-                    coroutineScope {
-                        val result = async(start = CoroutineStart.UNDISPATCHED) {
-                            events.awaitControlResult(POSTVIEW_ENABLE, timeoutMs = 1_000)
-                        }
-                        try {
-                            if (accepted(control(POSTVIEW_ENABLE, true))) result.await()
-                        } finally {
-                            result.cancel()
-                        }
-                    }
+                    postviewDisableAttempted = true
+                    // Temporary mitigation: keep postview disabled until captured objects are
+                    // drained and their handles are released. This does not change the camera's
+                    // Still Image Save Destination setting.
+                    control(POSTVIEW_ENABLE, false)
                 }
                 if (enableControls) {
                     liveviewAttempted = true
@@ -113,7 +105,7 @@ internal class SonyLiveViewStream(
                             if (liveviewAttempted) control(SonyPtpControlCode.LIVE_VIEW_ENABLE, false)
                         } finally {
                             try {
-                                if (postviewAttempted) control(POSTVIEW_ENABLE, false)
+                                if (postviewDisableAttempted) control(POSTVIEW_ENABLE, false)
                             } finally {
                                 collecting = false
                             }
