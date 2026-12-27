@@ -2,28 +2,24 @@ package com.sasch.cameragps.sharednew.bluetooth.coordinator
 
 import com.diamondedge.logging.logging
 import com.sasch.cameragps.sharednew.bluetooth.SonyBluetoothConstants
-import com.sasch.cameragps.sharednew.remote.bulbDurationSeconds
 import com.sasch.cameragps.sharednew.remote.BulbExposure
 import com.sasch.cameragps.sharednew.remote.BulbPhase
-import kotlin.time.Duration.Companion.milliseconds
+import com.sasch.cameragps.sharednew.remote.bulbDurationSeconds
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Shared remote control coordinator. Owns:
@@ -43,6 +39,7 @@ class RemoteControlCoordinator(
     private val activeProbeJobs = mutableMapOf<String, Job>()
     private val monitoredDevices = mutableSetOf<String>()
 
+    private val feedbackTimers = mutableMapOf<String, Job>()
     private val activeSequenceJobs = mutableMapOf<String, Job>()
     private val bulbExposures = mutableMapOf<String, BulbExposure>()
 
@@ -184,20 +181,28 @@ class RemoteControlCoordinator(
         // and being queued it naturally completes before the sequence's writes.
         port.subscribeToNotifications(normalized, SonyBluetoothConstants.REMOTE_STATUS_UUID)
 
+        feedbackTimers.remove(normalized)?.cancel()
         sequenceOwners.add(normalized)
-        val job = scope.launch(start = CoroutineStart.LAZY) { runShutterCycle(normalized) }
+        var result = BluetoothCaptureStatus.Idle
+        val job = scope.launch(start = CoroutineStart.LAZY) { result = runShutterCycle(normalized) }
         job.invokeOnCompletion {
             // Identity check: a replacement sequence may already own this device
             if (activeSequenceJobs[normalized] === job) {
                 activeSequenceJobs.remove(normalized)
                 sequenceOwners.remove(normalized)
+                port.setCaptureStatus(normalized, result)
+                if (result != BluetoothCaptureStatus.Idle) {
+                    if (result != BluetoothCaptureStatus.Completed) log.w { "BLE shutter result: $result" }
+                    feedbackTimers[normalized] = scope.launch {
+                        delay(if (result == BluetoothCaptureStatus.Completed) 2_000L else 6_000L)
+                        feedbackTimers.remove(normalized)
+                        port.setCaptureStatus(normalized, BluetoothCaptureStatus.Idle)
+                    }
+                }
             }
-            // Report the map's state, not "false": on a takeover the replacement
-            // sequence is still running when the cancelled job completes
-            port.setShutterSequenceActive(normalized, activeSequenceJobs.containsKey(normalized))
         }
         activeSequenceJobs[normalized] = job
-        port.setShutterSequenceActive(normalized, true)
+        port.setCaptureStatus(normalized, BluetoothCaptureStatus.Focusing)
         job.start()
         return true
     }
@@ -211,6 +216,8 @@ class RemoteControlCoordinator(
             !port.isRemoteFeatureActive(id)
         ) return false
         val exposure = BulbExposure(seconds, { port.setBulbTimerState(id, it) })
+        feedbackTimers.remove(id)?.cancel()
+        port.setCaptureStatus(id, BluetoothCaptureStatus.Idle)
         bulbExposures[id] = exposure
         stopProbeLoop(id)
         sequenceOwners.add(id)
@@ -282,105 +289,65 @@ class RemoteControlCoordinator(
         }
     }
 
-    private enum class StepResult { NotSent, TimedOut, Confirmed }
-
-    private suspend fun runShutterCycle(identifier: String) = coroutineScope {
-        // Half press — wait for the camera to confirm focus before the full press
-        when (
-            sendAndAwaitStatus(
-                identifier,
-                RemoteCommand.ShutterHalfPress,
-                FOCUS_CONFIRM_TIMEOUT_MS
-            ) {
-                isFocusAcquired(it)
+    private suspend fun runShutterCycle(identifier: String): BluetoothCaptureStatus =
+        coroutineScope {
+            val focus = CompletableDeferred<Unit>()
+            val active = CompletableDeferred<Unit>()
+            val ready = CompletableDeferred<Unit>()
+            var fullPress = false
+            // Keep one listener through both presses so back-to-back active/ready packets survive.
+            val listener = launch(start = CoroutineStart.UNDISPATCHED) {
+                statusUpdates.collect { (id, value) ->
+                    if (id == identifier) when {
+                        isFocusAcquired(value) -> focus.complete(Unit)
+                        fullPress && isShutterActive(value) -> active.complete(Unit)
+                        active.isCompleted && isCameraReady(value) -> ready.complete(Unit)
+                    }
+                }
             }
-        ) {
-            StepResult.NotSent -> return@coroutineScope
-            StepResult.TimedOut ->
-                log.w { "Camera $identifier did not confirm focus, proceeding with full press" }
 
-            StepResult.Confirmed -> Unit
-        }
+            suspend fun press(command: RemoteCommand) = port.isConnected(identifier) &&
+                    port.isRemoteFeatureActive(identifier) && port.writeCharacteristicAwait(
+                identifier, SonyBluetoothConstants.REMOTE_CHARACTERISTIC_UUID, command.payload
+            )
 
-        var readyWaiter: Deferred<ByteArray?>? = null
+            // A failed write may mark the remote inactive even if the camera acted.
+            // Still enqueue both releases on the connected lane during cancellation.
+            fun release(command: RemoteCommand) = port.isConnected(identifier) &&
+                    port.writeCharacteristic(
+                        identifier,
+                        SonyBluetoothConstants.REMOTE_CHARACTERISTIC_UUID,
+                        command.payload
+                    )
         try {
-            // Full press — wait until the camera reports the exposure started
-            val fullPress =
-                sendAndAwaitStatus(
-                    identifier,
-                    RemoteCommand.ShutterFullPress,
-                    SHUTTER_ACTIVE_TIMEOUT_MS
-                ) {
-                    isShutterActive(it)
-                }
-            if (fullPress == StepResult.Confirmed) {
-                // Subscribe to the ready status before releasing, so a fast exposure
-                // finishing right after the release is not missed
-                readyWaiter = async(start = CoroutineStart.UNDISPATCHED) {
-                    awaitStatus(identifier, SHUTTER_READY_TIMEOUT_MS) { isCameraReady(it) }
-                }
-            } else if (fullPress == StepResult.TimedOut) {
-                // No shutter-active status means the exposure never started (e.g.
-                // release priority refused without focus lock). The camera never
-                // left the ready state and only notifies on changes, so waiting
-                // for ready would always run out the full timeout — skip it.
-                log.w { "Camera $identifier did not report the shutter active, skipping the ready wait" }
+            var released: Boolean
+            try {
+                if (!press(RemoteCommand.ShutterHalfPress)) return@coroutineScope BluetoothCaptureStatus.Failed
+                // Manual focus and release priority can shoot without a focus notification.
+                withTimeoutOrNull(FOCUS_CONFIRM_TIMEOUT_MS.milliseconds) { focus.await() }
+                port.setCaptureStatus(identifier, BluetoothCaptureStatus.Shooting)
+                fullPress = true
+                if (!press(RemoteCommand.ShutterFullPress)) return@coroutineScope BluetoothCaptureStatus.Failed
+                withTimeoutOrNull(SHUTTER_ACTIVE_TIMEOUT_MS.milliseconds) { active.await() }
+            } finally {
+                val fullReleased = !fullPress || release(RemoteCommand.ShutterFullRelease)
+                released = release(RemoteCommand.ShutterHalfRelease) && fullReleased
             }
-            if (fullPress != StepResult.NotSent) {
-                sendCommand(identifier, RemoteCommand.ShutterFullRelease)
+            if (!released) return@coroutineScope BluetoothCaptureStatus.Uncertain
+            if (!active.isCompleted) {
+                return@coroutineScope if (focus.isCompleted) BluetoothCaptureStatus.Unconfirmed
+                else BluetoothCaptureStatus.FocusUnconfirmed
             }
-        } finally {
-            // Always release the half press, also on cancellation (disconnect)
-            sendCommand(identifier, RemoteCommand.ShutterHalfRelease)
-        }
-
-        // Wait until the exposure finished and the camera is ready again. A new
-        // shutter press may cancel this wait (see startShutterSequence).
-        if (readyWaiter != null) {
             readyWaitDevices.add(identifier)
             try {
-                if (readyWaiter.await() == null) {
-                    log.w { "Camera $identifier did not report ready after the shutter cycle" }
-                }
+                if (withTimeoutOrNull(SHUTTER_READY_TIMEOUT_MS.milliseconds) { ready.await() } != null)
+                    BluetoothCaptureStatus.Completed else BluetoothCaptureStatus.Uncertain
             } finally {
                 readyWaitDevices.remove(identifier)
             }
+        } finally {
+            listener.cancel()
         }
-    }
-
-    /**
-     * Start waiting for a matching status notification, THEN send [command], so a
-     * response arriving immediately after the write cannot be missed.
-     */
-    private suspend fun sendAndAwaitStatus(
-        identifier: String,
-        command: RemoteCommand,
-        timeoutMs: Long,
-        predicate: (ByteArray) -> Boolean,
-    ): StepResult = coroutineScope {
-        val waiter = async(start = CoroutineStart.UNDISPATCHED) {
-            awaitStatus(identifier, timeoutMs, predicate)
-        }
-        if (!sendCommand(identifier, command)) {
-            waiter.cancel()
-            return@coroutineScope StepResult.NotSent
-        }
-        if (waiter.await() != null) StepResult.Confirmed else StepResult.TimedOut
-    }
-
-    /**
-     * Suspend until a remote-status notification from [identifier] matches
-     * [predicate], or return `null` after [timeoutMs].
-     */
-    private suspend fun awaitStatus(
-        identifier: String,
-        timeoutMs: Long,
-        predicate: (ByteArray) -> Boolean,
-    ): ByteArray? = withTimeoutOrNull(timeoutMs.milliseconds) {
-        statusUpdates
-            .filter { it.first == identifier }
-            .map { it.second }
-            .first(predicate)
     }
 
     /**
@@ -430,6 +397,8 @@ class RemoteControlCoordinator(
         monitoredDevices.remove(normalized)
         activeProbeJobs.remove(normalized)?.cancel()
         activeSequenceJobs.remove(normalized)?.cancel()
+        feedbackTimers.remove(normalized)?.cancel()
+        port.setCaptureStatus(normalized, BluetoothCaptureStatus.Idle)
         sequenceOwners.remove(normalized)
         readyWaitDevices.remove(normalized)
     }
@@ -443,7 +412,13 @@ class RemoteControlCoordinator(
         activeProbeJobs.clear()
         // Snapshot: completion handlers may remove their own entry synchronously
         activeSequenceJobs.values.toList().forEach { it.cancel() }
+        activeSequenceJobs.keys.forEach { port.setCaptureStatus(it, BluetoothCaptureStatus.Idle) }
         activeSequenceJobs.clear()
+        feedbackTimers.forEach { (id, timer) ->
+            timer.cancel()
+            port.setCaptureStatus(id, BluetoothCaptureStatus.Idle)
+        }
+        feedbackTimers.clear()
         sequenceOwners.clear()
         readyWaitDevices.clear()
     }
@@ -495,7 +470,9 @@ class RemoteControlCoordinator(
         // advances on camera status notifications, never on these expiring.
         const val FOCUS_CONFIRM_TIMEOUT_MS = 2_000L
         const val SHUTTER_ACTIVE_TIMEOUT_MS = 2_000L
-        const val SHUTTER_READY_TIMEOUT_MS = 20_000L
+
+        // Allow 30 seconds for exposure, 30 for noise reduction and 5 for the ready notification.
+        const val SHUTTER_READY_TIMEOUT_MS = 65_000L
 
         /**
          * Determine if the remote feature is active based on the characteristic value.

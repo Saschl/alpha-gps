@@ -5,19 +5,20 @@ import com.diamondedge.logging.KmLogging
 import com.diamondedge.logging.PlatformLogger
 import com.sasch.cameragps.sharednew.bluetooth.SonyBluetoothConstants
 import com.sasch.cameragps.sharednew.bluetooth.coordinator.BleGattPort
+import com.sasch.cameragps.sharednew.bluetooth.coordinator.BluetoothCaptureStatus
 import com.sasch.cameragps.sharednew.remote.BulbTimerState
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
-import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.time.Clock
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LocationTransmissionStateTest {
@@ -123,7 +124,7 @@ class LocationTransmissionStateTest {
         override fun hasRemoteControlCharacteristic(identifier: String) = false
         override fun isRemoteFeatureActive(identifier: String) = false
         override fun setRemoteFeatureActive(identifier: String, active: Boolean) = Unit
-        override fun setShutterSequenceActive(identifier: String, active: Boolean) = Unit
+        override fun setCaptureStatus(identifier: String, status: BluetoothCaptureStatus) = Unit
         override fun setLocationDisabledByCamera(identifier: String, disabled: Boolean) = Unit
         override fun isLocationDisabledByCamera(identifier: String) = false
         override fun readCharacteristic(identifier: String, characteristicUuid: String) = false

@@ -3,20 +3,21 @@ package com.sasch.cameragps.sharednew.bluetooth.coordinator
 import com.diamondedge.logging.FixedLogLevel
 import com.diamondedge.logging.KmLogging
 import com.diamondedge.logging.PlatformLogger
+import com.sasch.cameragps.sharednew.bluetooth.SonyBluetoothConstants
 import com.sasch.cameragps.sharednew.remote.BulbPhase
 import com.sasch.cameragps.sharednew.remote.BulbTimerState
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RemoteControlCoordinatorTest {
@@ -29,6 +30,105 @@ class RemoteControlCoordinatorTest {
     @AfterTest
     fun restorePlatformLogging() {
         KmLogging.setLoggers(PlatformLogger(FixedLogLevel(true)))
+    }
+
+    private fun connectedPort() = FakeBleGattPort().apply {
+        connectedDevices.add("CAMERA")
+        remoteActiveDevices.add("CAMERA")
+    }
+
+    @Test
+    fun focusAndActivationTimeoutWarnAndReleaseBothButtonsOnce() = runTest {
+        val port = connectedPort()
+        val remote = RemoteControlCoordinator(port, backgroundScope)
+        assertTrue(remote.startShutterSequence("camera"))
+        runCurrent()
+        assertEquals(BluetoothCaptureStatus.Focusing, port.captureStatus)
+        advanceTimeBy(2001)
+        assertEquals(BluetoothCaptureStatus.Shooting, port.captureStatus)
+        advanceTimeBy(2000)
+        assertEquals(BluetoothCaptureStatus.FocusUnconfirmed, port.captureStatus)
+        assertEquals(
+            listOf(7, 9, 8, 6),
+            port.writtenCharacteristics.map { it.third.last().toInt() })
+    }
+
+    @Test
+    fun manualFocusCanCompleteWithBackToBackExposureNotifications() = runTest {
+        val port = connectedPort()
+        val remote = RemoteControlCoordinator(port, backgroundScope)
+        assertTrue(remote.startShutterSequence("camera"))
+        advanceTimeBy(2001)
+        remote.onRemoteStatusChanged("camera", SonyBluetoothConstants.STATUS_SHUTTER_ACTIVE)
+        remote.onRemoteStatusChanged("camera", SonyBluetoothConstants.STATUS_READY)
+        runCurrent()
+        assertEquals(BluetoothCaptureStatus.Completed, port.captureStatus)
+        advanceTimeBy(2001)
+        assertEquals(BluetoothCaptureStatus.Idle, port.captureStatus)
+    }
+
+    @Test
+    fun longExposureCanFinishAfterNoiseReduction() = runTest {
+        val port = connectedPort()
+        val remote = RemoteControlCoordinator(port, backgroundScope)
+        assertTrue(remote.startShutterSequence("camera"))
+        runCurrent()
+        remote.onRemoteStatusChanged("camera", SonyBluetoothConstants.STATUS_FOCUS_ACQUIRED)
+        runCurrent()
+        remote.onRemoteStatusChanged("camera", SonyBluetoothConstants.STATUS_SHUTTER_ACTIVE)
+        advanceTimeBy(60_000)
+        assertEquals(BluetoothCaptureStatus.Shooting, port.captureStatus)
+        remote.onRemoteStatusChanged("camera", SonyBluetoothConstants.STATUS_READY)
+        runCurrent()
+        assertEquals(BluetoothCaptureStatus.Completed, port.captureStatus)
+    }
+
+    @Test
+    fun focusAloneDoesNotProveExposureAndReadyMustFollowActive() = runTest {
+        for (activate in listOf(false, true)) {
+            val port = connectedPort()
+            val remote = RemoteControlCoordinator(port, backgroundScope)
+            assertTrue(remote.startShutterSequence("camera"))
+            runCurrent()
+            remote.onRemoteStatusChanged("camera", SonyBluetoothConstants.STATUS_FOCUS_ACQUIRED)
+            runCurrent()
+            remote.onRemoteStatusChanged("camera", SonyBluetoothConstants.STATUS_READY)
+            if (activate) remote.onRemoteStatusChanged(
+                "camera",
+                SonyBluetoothConstants.STATUS_SHUTTER_ACTIVE
+            )
+            advanceTimeBy(if (activate) 65_001L else 2_001L)
+            assertEquals(
+                if (activate) BluetoothCaptureStatus.Uncertain else BluetoothCaptureStatus.Unconfirmed,
+                port.captureStatus
+            )
+        }
+    }
+
+    @Test
+    fun failedHalfPressDoesNotTriggerFullPress() = runTest {
+        val port = connectedPort().apply { awaitResults.add(false) }
+        assertTrue(RemoteControlCoordinator(port, backgroundScope).startShutterSequence("camera"))
+        runCurrent()
+        assertEquals(BluetoothCaptureStatus.Failed, port.captureStatus)
+        assertEquals(listOf(7, 6), port.writtenCharacteristics.map { it.third.last().toInt() })
+    }
+
+    @Test
+    fun newSequenceCannotBeClearedByPreviousFeedbackTimer() = runTest {
+        val port = connectedPort()
+        val remote = RemoteControlCoordinator(port, backgroundScope)
+        assertTrue(remote.startShutterSequence("camera"))
+        advanceTimeBy(4001)
+        assertEquals(BluetoothCaptureStatus.FocusUnconfirmed, port.captureStatus)
+        advanceTimeBy(5000)
+        assertTrue(remote.startShutterSequence("camera"))
+        advanceTimeBy(1100)
+        assertEquals(BluetoothCaptureStatus.Focusing, port.captureStatus)
+        remote.cancelProbe("camera")
+        runCurrent()
+        assertEquals(BluetoothCaptureStatus.Idle, port.captureStatus)
+        assertEquals(6, port.writtenCharacteristics.last().third.last().toInt())
     }
 
     // ---- Pure function tests ----
@@ -257,7 +357,7 @@ private class FakeBleGattPort : BleGattPort {
     val connectedDevices = mutableSetOf<String>()
     val devicesWithRemoteControl = mutableSetOf<String>()
     val remoteActiveDevices = mutableSetOf<String>()
-    val shutterActiveDevices = mutableSetOf<String>()
+    var captureStatus = BluetoothCaptureStatus.Idle
     val writtenCharacteristics = mutableListOf<Triple<String, String, ByteArray>>()
     val subscriptions = mutableListOf<Pair<String, String>>()
 
@@ -291,8 +391,8 @@ private class FakeBleGattPort : BleGattPort {
         if (active) remoteActiveDevices.add(identifier) else remoteActiveDevices.remove(identifier)
     }
 
-    override fun setShutterSequenceActive(identifier: String, active: Boolean) {
-        if (active) shutterActiveDevices.add(identifier) else shutterActiveDevices.remove(identifier)
+    override fun setCaptureStatus(identifier: String, status: BluetoothCaptureStatus) {
+        captureStatus = status
     }
 
     override fun readCharacteristic(identifier: String, characteristicUuid: String): Boolean = true

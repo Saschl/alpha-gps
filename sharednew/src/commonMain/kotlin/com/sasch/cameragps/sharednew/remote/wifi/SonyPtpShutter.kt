@@ -2,7 +2,6 @@ package com.sasch.cameragps.sharednew.remote.wifi
 
 import com.sasch.cameragps.sharednew.remote.BulbExposure
 import com.sasch.cameragps.sharednew.remote.BulbPhase
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
@@ -11,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.seconds
 
 internal object SonyPtpControlCode {
     const val HALF_PRESS = 0xd2c1
@@ -26,6 +26,7 @@ internal sealed interface SonyPtpCaptureResult {
     data object StoppedBeforeExposure : SonyPtpCaptureResult
     data object Unsupported : SonyPtpCaptureResult
     data class Rejected(val responseCode: Int) : SonyPtpCaptureResult
+    data object FocusUnconfirmed : SonyPtpCaptureResult
     /** A timeout or lost response may have happened after the camera acted. Never retry automatically. */
     data object Uncertain : SonyPtpCaptureResult
 }
@@ -56,6 +57,7 @@ internal class SonyPtpShutter(
     suspend fun captureStill(
         bulb: BulbExposure? = null,
         cameraDelaySeconds: Int = 0,
+        onFocusing: (Boolean) -> Unit = {},
     ): SonyPtpCaptureResult {
         if (!capabilities.deviceInfo.supports(SonyPtpOperation.SDIO_CONTROL_DEVICE) ||
             !capabilities.extendedInfo.supportsControl(SonyPtpControlCode.HALF_PRESS) ||
@@ -65,47 +67,54 @@ internal class SonyPtpShutter(
         if (captureInProgress) return SonyPtpCaptureResult.Busy
         captureInProgress = true
         return try {
-            pressAndRelease(bulb, cameraDelaySeconds.coerceAtLeast(0))
+            pressAndRelease(bulb, cameraDelaySeconds.coerceAtLeast(0), onFocusing)
         } finally {
             captureInProgress = false
         }
     }
 
-    private suspend fun pressAndRelease(bulb: BulbExposure?, cameraDelaySeconds: Int): SonyPtpCaptureResult =
-        coroutineScope {
+    private suspend fun pressAndRelease(
+        bulb: BulbExposure?,
+        cameraDelaySeconds: Int,
+        onFocusing: (Boolean) -> Unit,
+    ): SonyPtpCaptureResult = coroutineScope {
         var halfMayBePressed = false
         var fullMayBePressed = false
         var releaseFailed = false
         var submitted = false
+        var reading = SonyCaptureReading()
         var captureEvent: Deferred<Boolean>? = null
-            val attempt = try {
-                run attempt@{
-                    halfMayBePressed = true
-                    val half = control(SonyPtpControlCode.HALF_PRESS, down = true)
-                    val halfOutcome = outcome(half)
-                    if (halfOutcome != SonyPtpCaptureResult.Submitted) return@attempt halfOutcome
+        val attempt = try {
+            run attempt@{
+                halfMayBePressed = true
+                val half = control(SonyPtpControlCode.HALF_PRESS, down = true)
+                val halfOutcome = outcome(half)
+                if (halfOutcome != SonyPtpCaptureResult.Submitted) return@attempt halfOutcome
 
-                    // The confirmed manual-focus probe included this pause; autofocus readiness is still unverified.
-                    delay(halfPressHoldMs)
-                    if (bulb?.stopRequested == true) return@attempt SonyPtpCaptureResult.StoppedBeforeExposure
-                    captureEvent = events?.let { monitor ->
-                        async(start = CoroutineStart.UNDISPATCHED) {
-                            // The camera confirms only after its own self timer has run down.
-                            if (bulb == null)
-                                monitor.awaitCapture(confirmationTimeoutMs + cameraDelaySeconds * 1_000L)
-                            else monitor.awaitCapture(
-                                (bulb.seconds * 2L + 30 + cameraDelaySeconds) * 1_000L
-                            )
-                        }
+                if (bulb != null) delay(halfPressHoldMs)
+                else reading = SonyCaptureMeter(commands, capabilities, events).measure(
+                    halfPressHoldMs,
+                    onFocusing
+                )
+                if (bulb?.stopRequested == true) return@attempt SonyPtpCaptureResult.StoppedBeforeExposure
+                captureEvent = events?.let { monitor ->
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        // The camera confirms only after its own self timer has run down.
+                        if (bulb == null)
+                            monitor.awaitCapture(reading.confirmationMs(confirmationTimeoutMs) + cameraDelaySeconds * 1_000L)
+                        else monitor.awaitCapture(
+                            (bulb.seconds * 2L + 30 + cameraDelaySeconds) * 1_000L
+                        )
                     }
-                    fullMayBePressed = true
-                    val full = control(SonyPtpControlCode.FULL_PRESS, down = true)
-                    val fullOutcome = outcome(full)
-                    if (fullOutcome != SonyPtpCaptureResult.Submitted) return@attempt fullOutcome
-                    submitted = true
-                    bulb?.hold()
-                    SonyPtpCaptureResult.Submitted
                 }
+                fullMayBePressed = true
+                val full = control(SonyPtpControlCode.FULL_PRESS, down = true)
+                val fullOutcome = outcome(full)
+                if (fullOutcome != SonyPtpCaptureResult.Submitted) return@attempt fullOutcome
+                submitted = true
+                bulb?.hold()
+                SonyPtpCaptureResult.Submitted
+            }
         } finally {
             withContext(NonCancellable) {
                 if (fullMayBePressed) {
@@ -140,6 +149,7 @@ internal class SonyPtpShutter(
             when {
                 confirmed == true -> SonyPtpCaptureResult.CaptureEventObserved
                 captureEvent == null -> SonyPtpCaptureResult.Submitted
+                reading.focusUnconfirmed && events?.isClosed?.value == false -> SonyPtpCaptureResult.FocusUnconfirmed
                 else -> SonyPtpCaptureResult.Uncertain
             }
         } finally {

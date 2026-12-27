@@ -22,12 +22,34 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import cameragps.sharednew.generated.resources.*
-import com.sasch.cameragps.sharednew.remote.bulbDurationSeconds
+import cameragps.sharednew.generated.resources.Res
+import cameragps.sharednew.generated.resources.bulb_setup
+import cameragps.sharednew.generated.resources.bulb_start
+import cameragps.sharednew.generated.resources.bulb_stop
+import cameragps.sharednew.generated.resources.bulb_title
+import cameragps.sharednew.generated.resources.cancel
+import cameragps.sharednew.generated.resources.capture_focus_unconfirmed
+import cameragps.sharednew.generated.resources.capture_focusing
+import cameragps.sharednew.generated.resources.self_timer_app_note
+import cameragps.sharednew.generated.resources.self_timer_camera_note
+import cameragps.sharednew.generated.resources.self_timer_countdown
+import cameragps.sharednew.generated.resources.self_timer_label
+import cameragps.sharednew.generated.resources.self_timer_off_note
+import cameragps.sharednew.generated.resources.self_timer_options
+import cameragps.sharednew.generated.resources.self_timer_set
+import cameragps.sharednew.generated.resources.self_timer_stop
+import cameragps.sharednew.generated.resources.self_timer_title
+import cameragps.sharednew.generated.resources.wifi_remote_capture
+import cameragps.sharednew.generated.resources.wifi_remote_captured
+import cameragps.sharednew.generated.resources.wifi_remote_photos
+import cameragps.sharednew.generated.resources.wifi_remote_rejected
+import cameragps.sharednew.generated.resources.wifi_remote_shooting
+import cameragps.sharednew.generated.resources.wifi_remote_uncertain
 import com.sasch.cameragps.sharednew.remote.BulbPhase
 import com.sasch.cameragps.sharednew.remote.BulbTimerState
 import com.sasch.cameragps.sharednew.remote.SelfTimerControls
 import com.sasch.cameragps.sharednew.remote.ShutterControls
+import com.sasch.cameragps.sharednew.remote.bulbDurationSeconds
 import com.sasch.cameragps.sharednew.remote.selfTimerDurationSeconds
 import com.sasch.cameragps.sharednew.remote.wifi.WifiCaptureStatus
 import com.sasch.cameragps.sharednew.remote.wifi.WifiRemoteState
@@ -52,7 +74,7 @@ fun WifiCaptureControls(
     val delayIsValid = requestedDelay in 0..selfTimerDurationSeconds.last
     val onCamera = requestedDelay in state.selfTimer.cameraSeconds
     val available =
-        !bulb.active && state.capture != WifiCaptureStatus.Shooting && !state.imageTransfer.busy
+        !bulb.active && !state.capture.active && !state.imageTransfer.busy
     val countingDown = state.selfTimer.pending
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
@@ -64,7 +86,8 @@ fun WifiCaptureControls(
                 WifiCaptureStatus.Uncertain -> Text(stringResource(Res.string.wifi_remote_uncertain))
                 WifiCaptureStatus.Rejected -> Text(stringResource(Res.string.wifi_remote_rejected))
                 WifiCaptureStatus.Idle -> if (bulb.phase != BulbPhase.Idle) BulbTimerStatus(bulb)
-                WifiCaptureStatus.Shooting -> Unit
+                WifiCaptureStatus.FocusUnconfirmed -> Text(stringResource(Res.string.capture_focus_unconfirmed))
+                WifiCaptureStatus.Focusing, WifiCaptureStatus.Shooting -> Unit
             }
         }
         Button(
@@ -87,6 +110,7 @@ fun WifiCaptureControls(
                     when {
                         bulb.active -> Res.string.bulb_stop
                         countingDown -> Res.string.self_timer_stop
+                        state.capture == WifiCaptureStatus.Focusing -> Res.string.capture_focusing
                         state.capture == WifiCaptureStatus.Shooting -> Res.string.wifi_remote_shooting
                         else -> Res.string.wifi_remote_capture
                     }

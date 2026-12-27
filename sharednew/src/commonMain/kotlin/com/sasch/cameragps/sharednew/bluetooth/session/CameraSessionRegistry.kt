@@ -1,6 +1,7 @@
 package com.sasch.cameragps.sharednew.bluetooth.session
 
 import com.sasch.cameragps.sharednew.bluetooth.BleSessionPhase
+import com.sasch.cameragps.sharednew.bluetooth.coordinator.BluetoothCaptureStatus
 import com.sasch.cameragps.sharednew.remote.BulbPhase
 import com.sasch.cameragps.sharednew.remote.BulbTimerState
 import com.sasch.cameragps.sharednew.remote.wifi.WifiRemotePhase
@@ -18,8 +19,7 @@ data class CameraSession(
     val identifier: String,
     val phase: BleSessionPhase = BleSessionPhase.Connecting,
     val remoteFeatureActive: Boolean = false,
-    /** A shutter sequence is currently running (UI feedback on the shutter button). */
-    val shutterSequenceActive: Boolean = false,
+    val bluetoothCapture: BluetoothCaptureStatus = BluetoothCaptureStatus.Idle,
     val bulbTimer: BulbTimerState = BulbTimerState(),
     /** Consecutive auth-error retries (iOS pairing); reset on any success. */
     val pairingRetryCount: Int = 0,
@@ -32,6 +32,8 @@ data class CameraSession(
     /** Wi-Fi control has its own lifecycle and may outlive a BLE disconnection. */
     val wifiRemote: WifiRemoteState = WifiRemoteState(),
 ) {
+    val shutterSequenceActive: Boolean get() = bluetoothCapture.active
+
     fun autoCorrectionSetting(setting: CameraAutoCorrectionSetting): CameraSettingState =
         when (setting) {
             CameraAutoCorrectionSetting.Time -> autoTimeCorrection
@@ -81,7 +83,7 @@ class CameraSessionRegistry {
             _sessions.value = _sessions.value + (id to current.copy(
                 phase = BleSessionPhase.Disconnected,
                 remoteFeatureActive = false,
-                shutterSequenceActive = false,
+                bluetoothCapture = BluetoothCaptureStatus.Idle,
                 bulbTimer = if (current.wifiRemote.phase == WifiRemotePhase.Idle && current.bulbTimer.active)
                     BulbTimerState(BulbPhase.Uncertain) else current.bulbTimer,
                 locationDisabledByCamera = false,

@@ -3,15 +3,15 @@ package com.sasch.cameragps.sharednew.remote.wifi
 import com.sasch.cameragps.sharednew.remote.BulbExposure
 import com.sasch.cameragps.sharednew.remote.BulbPhase
 import com.sasch.cameragps.sharednew.remote.BulbTimerState
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SonyPtpShutterTest : WifiLoggingTest() {
@@ -33,6 +33,101 @@ class SonyPtpShutterTest : WifiLoggingTest() {
         deviceInfo = PtpDeviceInfo(setOf(SonyPtpOperation.SDIO_CONTROL_DEVICE)),
         deviceDescription = null,
     )
+
+    private fun meteredCamera() = ready().copy(
+        extendedInfo = SonyExtendedDeviceInfo(
+            1,
+            setOf(0x500a, 0xd213, 0xd20d),
+            setOf(0xd2c1, 0xd2c2)
+        ),
+        deviceInfo = PtpDeviceInfo(setOf(SonyPtpOperation.SDIO_CONTROL_DEVICE, 0x9209)),
+    )
+
+    private fun Transport.meter(id: Int, indication: Int, mode: Int = 2) {
+        fun number(value: Int, size: Int) = ByteArray(size) { (value ushr (8 * it)).toByte() }
+        fun property(code: Int, value: Int) = number(code, 2) + byteArrayOf(6, 0, 0, 1) +
+                ByteArray(4) + number(value, 4) + byteArrayOf(0)
+
+        val data = byteArrayOf(3) + ByteArray(7) + property(0x500a, mode) +
+                property(0xd213, indication) + property(0xd20d, 0x10064)
+        replies.trySend(PtpIpOperations.startData(id, data.size))
+        replies.trySend(PtpIpOperations.endData(id, data))
+        response(id)
+    }
+
+    @Test
+    fun shutterSpeedAllowsProcessingAndKeepsUnknownOrBulbFallback() {
+        fun timeout(raw: Long?) = SonyCaptureReading(speed = raw).confirmationMs(35_000)
+        assertEquals(5010L, timeout(0x10064))
+        assertEquals(7000L, timeout((20L shl 16) or 10))
+        assertEquals(35000L, timeout((300L shl 16) or 10))
+        for (raw in listOf(null, 0L, 0x10000L, 0xffffffffL)) assertEquals(35000L, timeout(raw))
+    }
+
+    @Test
+    fun lowContrastIsOnlyAHintAndTimerExtendsConfirmation() = runTest {
+        for (confirmed in listOf(false, true)) {
+            val transport = Transport()
+            val connection = TestEventConnection()
+            val monitor = PtpIpEventMonitor(connection, backgroundScope)
+            val queue = PtpIpCommandQueue(transport, backgroundScope)
+            val shutter = SonyPtpShutter(queue, meteredCamera(), monitor, halfPressHoldMs = 0)
+            transport.response(1)
+            transport.meter(2, 0x103)
+            (3..5).forEach(transport::response)
+            val result = async { shutter.captureStill(cameraDelaySeconds = 2) }
+            advanceTimeBy(6_000)
+            assertTrue(!result.isCompleted)
+            if (confirmed) connection.captured()
+            assertEquals(
+                if (confirmed) SonyPtpCaptureResult.CaptureEventObserved
+                else SonyPtpCaptureResult.FocusUnconfirmed, result.await()
+            )
+            assertEquals(5, transport.sent.count { it.type == PtpIpPacketType.OPERATION_REQUEST })
+            queue.close()
+            monitor.close()
+        }
+    }
+
+    @Test
+    fun unlockedSingleAfWaitsForFreshLockBeforePressing() = runTest {
+        val transport = Transport()
+        val connection = TestEventConnection()
+        val monitor = PtpIpEventMonitor(connection, backgroundScope)
+        val queue = PtpIpCommandQueue(transport, backgroundScope)
+        val shutter = SonyPtpShutter(queue, meteredCamera(), monitor)
+        transport.response(1)
+        transport.meter(2, 1)
+        transport.meter(3, 2)
+        (4..6).forEach(transport::response)
+        val progress = mutableListOf<Boolean>()
+        val result = async { shutter.captureStill(onFocusing = { progress += it }) }
+        runCurrent()
+        assertEquals(listOf(true), progress)
+        connection.packets.trySend(PtpIpPacket(8, byteArrayOf(3, 0xc2.toByte(), 0, 0, 0, 0)))
+        advanceTimeBy(101)
+        assertEquals(listOf(true, false), progress)
+        connection.captured()
+        assertEquals(SonyPtpCaptureResult.CaptureEventObserved, result.await())
+        queue.close()
+        monitor.close()
+    }
+
+    @Test
+    fun manualFocusIgnoresStaleLowContrastAndStillUsesMeasuredSpeed() = runTest {
+        val transport = Transport()
+        val monitor = PtpIpEventMonitor(TestEventConnection(), backgroundScope)
+        val queue = PtpIpCommandQueue(transport, backgroundScope)
+        val shutter = SonyPtpShutter(queue, meteredCamera(), monitor, halfPressHoldMs = 0)
+        transport.response(1)
+        transport.meter(2, 3, mode = 1)
+        (3..5).forEach(transport::response)
+        val result = shutter.captureStill { assertTrue(!it) }
+        assertEquals(SonyPtpCaptureResult.Uncertain, result)
+        assertEquals(5010L, testScheduler.currentTime)
+        queue.close()
+        monitor.close()
+    }
 
     @Test
     fun ordinaryCaptureAcceptsConfirmationAfterThirtySecondExposure() = runTest {

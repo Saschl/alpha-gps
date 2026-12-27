@@ -234,6 +234,11 @@
     <string name="device_association_removed_retry">The device was already associated. The association was removed to prevent duplicates. Please try again.</string>
     <string name="back">Back</string>
     <string name="device_icon">Device icon</string>
+    <string name="capture_focusing">Focusing…</string>
+    <string name="capture_focus_unconfirmed">Capture unconfirmed. Check focus and the camera before trying again.</string>
+    <string name="ble_exposure_completed">Exposure completed.</string>
+    <string name="ble_capture_failed">Shutter command failed. Check the camera.</string>
+    <string name="ble_exposure_uncertain">Exposure completion unconfirmed. Check the camera.</string>
     <string name="trigger_shutter">Trigger remote shutter</string>
     <string name="remote_feature_inactive">Connected. Remote off in camera or app</string>
     <string name="show_details">Show details</string>

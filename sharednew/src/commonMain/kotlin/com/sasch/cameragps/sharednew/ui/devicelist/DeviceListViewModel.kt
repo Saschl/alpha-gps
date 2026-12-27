@@ -2,6 +2,7 @@ package com.sasch.cameragps.sharednew.ui.devicelist
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.sasch.cameragps.sharednew.bluetooth.coordinator.BluetoothCaptureStatus
 import com.sasch.cameragps.sharednew.bluetooth.session.CameraSession
 import com.sasch.cameragps.sharednew.database.devices.CameraDevice
 import com.sasch.cameragps.sharednew.remote.BulbTimerState
@@ -43,6 +44,7 @@ data class DeviceListItem(
     val locationDisabledByCamera: Boolean = false,
     val bulbTimer: BulbTimerState = BulbTimerState(),
     val canStartBulbTimer: Boolean = false,
+    val bluetoothCapture: BluetoothCaptureStatus = BluetoothCaptureStatus.Idle,
 )
 
 /**
@@ -72,6 +74,7 @@ class DeviceListViewModel(dataSource: DeviceListDataSource) : ViewModel() {
                 isTransmissionActive =
                     session?.isLocationReady == true && transmissionActive,
                 isRemoteFeatureActive = session?.remoteFeatureActive == true,
+                bluetoothCapture = session?.bluetoothCapture ?: BluetoothCaptureStatus.Idle,
                 isShutterActive = session?.shutterSequenceActive == true,
                 bulbTimer = bulb,
                 canStartBulbTimer = bluetoothAvailable && persisted?.deviceEnabled != false &&

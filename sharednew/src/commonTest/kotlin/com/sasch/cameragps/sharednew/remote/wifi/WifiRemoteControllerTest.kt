@@ -169,8 +169,10 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
             }
         }
         override val lost = losses.receiveAsFlow()
-        override suspend fun capture(): WifiCaptureStatus {
+        var reportFocusing = false
+        override suspend fun capture(onFocusing: (Boolean) -> Unit): WifiCaptureStatus {
             captures++
+            if (reportFocusing) onFocusing(true)
             return try { result.await() } finally { cleanup += "capture" }
         }
         var selfTimerCapability: WifiSelfTimerCapability? = null
@@ -1284,6 +1286,28 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
         runCurrent()
         assertEquals(2, opens)
         assertNull(registry.get("other"))
+    }
+
+    @Test
+    fun focusingBlocksDuplicatePressAndSurfacesUnconfirmedResult() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection().apply { reportFocusing = true }
+        val controller =
+            WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        runCurrent()
+        assertTrue(controller.capture("camera"))
+        runCurrent()
+        assertEquals(WifiCaptureStatus.Focusing, registry.get("camera")!!.wifiRemote.capture)
+        assertFalse(controller.capture("camera"))
+        connection.result.complete(WifiCaptureStatus.FocusUnconfirmed)
+        runCurrent()
+        assertEquals(
+            WifiCaptureStatus.FocusUnconfirmed,
+            registry.get("camera")!!.wifiRemote.capture
+        )
+        assertEquals(1, connection.captures)
+        controller.closeAndJoin()
     }
 
     @Test

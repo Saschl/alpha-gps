@@ -44,7 +44,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,9 +54,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import cameragps.sharednew.generated.resources.Res
 import cameragps.sharednew.generated.resources.android_12_requires_keep_alive
+import cameragps.sharednew.generated.resources.ble_capture_failed
+import cameragps.sharednew.generated.resources.ble_exposure_completed
+import cameragps.sharednew.generated.resources.ble_exposure_uncertain
 import cameragps.sharednew.generated.resources.bulb_title
 import cameragps.sharednew.generated.resources.camera_24px
 import cameragps.sharednew.generated.resources.cancel
+import cameragps.sharednew.generated.resources.capture_focus_unconfirmed
+import cameragps.sharednew.generated.resources.capture_focusing
 import cameragps.sharednew.generated.resources.connected
 import cameragps.sharednew.generated.resources.delete
 import cameragps.sharednew.generated.resources.delete_24px
@@ -76,7 +83,10 @@ import cameragps.sharednew.generated.resources.timer_24px
 import cameragps.sharednew.generated.resources.transmission_active
 import cameragps.sharednew.generated.resources.transmission_inactive
 import cameragps.sharednew.generated.resources.trigger_shutter
+import cameragps.sharednew.generated.resources.wifi_remote_shooting
+import cameragps.sharednew.generated.resources.wifi_remote_uncertain
 import com.sasch.cameragps.sharednew.bluetooth.BluetoothDeviceInfo
+import com.sasch.cameragps.sharednew.bluetooth.coordinator.BluetoothCaptureStatus
 import com.sasch.cameragps.sharednew.remote.BulbPhase
 import com.sasch.cameragps.sharednew.remote.BulbTimerControls
 import com.sasch.cameragps.sharednew.ui.ShutterPulseIcon
@@ -414,12 +424,12 @@ private fun DeviceCard(
     val isRemoteFeatureActive = item?.isRemoteFeatureActive == true
     val isShutterActive = item?.isShutterActive == true
     val haptics = LocalHapticFeedback.current
-    // Success buzz when the shutter sequence ends
+    val capture = item?.bluetoothCapture ?: BluetoothCaptureStatus.Idle
     var wasShutterActive by remember { mutableStateOf(false) }
     LaunchedEffect(isShutterActive) {
         val sequenceFinished = wasShutterActive && !isShutterActive
         wasShutterActive = isShutterActive
-        if (sequenceFinished && hapticsEnabled) {
+        if (sequenceFinished && capture == BluetoothCaptureStatus.Completed && hapticsEnabled) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             delay(160)
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -565,6 +575,26 @@ private fun DeviceCard(
                         }
                     }
                 }
+            }
+            if (device.isSaved && device.isConnected && capture != BluetoothCaptureStatus.Idle) {
+                val feedback = when (capture) {
+                    BluetoothCaptureStatus.Idle -> null
+                    BluetoothCaptureStatus.Focusing -> Res.string.capture_focusing
+                    BluetoothCaptureStatus.Shooting -> Res.string.wifi_remote_shooting
+                    BluetoothCaptureStatus.Completed -> Res.string.ble_exposure_completed
+                    BluetoothCaptureStatus.FocusUnconfirmed -> Res.string.capture_focus_unconfirmed
+                    BluetoothCaptureStatus.Unconfirmed -> Res.string.wifi_remote_uncertain
+                    BluetoothCaptureStatus.Uncertain -> Res.string.ble_exposure_uncertain
+                    BluetoothCaptureStatus.Failed -> Res.string.ble_capture_failed
+                }
+                if (feedback != null) Text(
+                    stringResource(feedback),
+                    modifier = Modifier.padding(top = 6.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (capture.active || capture == BluetoothCaptureStatus.Completed)
+                        MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                )
             }
             if (bulb?.phase == BulbPhase.Uncertain || bulb?.phase == BulbPhase.Failed) {
                 BulbTimerStatus(bulb)

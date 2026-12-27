@@ -1,11 +1,20 @@
 package com.sasch.cameragps.sharednew.remote.wifi
 
 import androidx.compose.ui.graphics.ImageBitmap
-import kotlinx.coroutines.*
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.test.*
-import kotlin.test.*
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AutomaticWifiRemoteConnectorTest {
@@ -26,7 +35,7 @@ class AutomaticWifiRemoteConnectorTest {
         override val images = emptyFlow<ImageBitmap>()
         override val lost = emptyFlow<Unit>()
         var closed = false
-        override suspend fun capture() = WifiCaptureStatus.Captured
+        override suspend fun capture(onFocusing: (Boolean) -> Unit) = WifiCaptureStatus.Captured
         override suspend fun close() {
             assertEquals(0, request.closes, "Keep the network until camera controls are released")
             closed = true

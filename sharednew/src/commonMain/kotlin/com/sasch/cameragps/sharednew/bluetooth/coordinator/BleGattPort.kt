@@ -59,10 +59,10 @@ interface BleGattPort {
     fun setRemoteFeatureActive(identifier: String, active: Boolean)
 
     /**
-     * Update the stored shutter-sequence-running state for device [identifier]
+     * Update the stored capture status for device [identifier]
      * (drives the shutter button feedback in both UIs).
      */
-    fun setShutterSequenceActive(identifier: String, active: Boolean)
+    fun setCaptureStatus(identifier: String, status: BluetoothCaptureStatus)
 
     /** Advisory camera status for the UI; must not gate GPS setup or transmission. */
     fun setLocationDisabledByCamera(identifier: String, disabled: Boolean)

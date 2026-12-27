@@ -299,6 +299,11 @@
     <string name="scan_timeout_creators_app_hint">Kamera nicht gefunden? Stelle sicher, dass sie im Kopplungsmodus ist. Wurde sie zuvor mit Sonys Creators' App oder Imaging Edge Mobile eingerichtet, entferne die alte Kopplung an der Kamera und in den Bluetooth-Einstellungen deines Telefons — die Fehlerbehebung führt dich durch die Schritte.</string>
     <!-- Hint below the remote-control toggle on the device detail screen -->
     <string name="remote_control_hint">Bei manchen Kameramodellen kann die Fernbedienung nicht gleichzeitig mit der Standortverknüpfung genutzt werden. Falls die Verbindung oder GPS-Übertragung nicht mehr funktioniert, schalte diese Option aus.</string>
+    <string name="capture_focusing">Fokussieren…</string>
+    <string name="capture_focus_unconfirmed">Aufnahme unbestätigt. Prüfe Fokus und Kamera vor dem nächsten Versuch.</string>
+    <string name="ble_exposure_completed">Belichtung abgeschlossen.</string>
+    <string name="ble_capture_failed">Auslösebefehl fehlgeschlagen. Prüfe die Kamera.</string>
+    <string name="ble_exposure_uncertain">Ende der Belichtung unbestätigt. Prüfe die Kamera.</string>
     <string name="trigger_shutter">Fernauslösung</string>
     <string name="remote_feature_inactive">Verbunden. Fernauslöser deaktiviert in der Kamera oder in der App</string>
     <string name="haptic_feedback">Haptisches Feedback</string>

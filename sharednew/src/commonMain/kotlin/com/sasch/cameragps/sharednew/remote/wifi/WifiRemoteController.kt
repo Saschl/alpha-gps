@@ -66,7 +66,7 @@ internal interface WifiRemoteConnection {
     suspend fun prepareToDisconnect() = closePhotoBrowser()
     val images: Flow<ImageBitmap>
     val lost: Flow<Unit>
-    suspend fun capture(): WifiCaptureStatus
+    suspend fun capture(onFocusing: (Boolean) -> Unit = {}): WifiCaptureStatus
 
     /** Delays this camera runs by itself plus the one it uses now; null when it cannot say. */
     suspend fun readSelfTimer(): WifiSelfTimerCapability? = null
@@ -250,7 +250,7 @@ class WifiRemoteController internal constructor(
         val id = identifier.uppercase()
         val state = registry.get(id)?.wifiRemote ?: return false
         if (_owner.value != id || state.phase != WifiRemotePhase.Ready || !state.canCaptureStill ||
-            state.capture == WifiCaptureStatus.Shooting || state.photoBrowser.open || photoJob != null
+            state.capture.active || state.photoBrowser.open || photoJob != null
         ) return false
         // A delay the camera owns is already set there; only an app delay has to be counted here.
         val countdown = state.selfTimer.takeIf { it.seconds > 0 && !it.usesCamera }
@@ -286,7 +286,7 @@ class WifiRemoteController internal constructor(
         val state = registry.get(id)?.wifiRemote ?: return
         val connection = activeConnection ?: return
         if (_owner.value != id || state.phase != WifiRemotePhase.Ready || state.selfTimer.pending ||
-            state.capture == WifiCaptureStatus.Shooting || state.photoBrowser.open || photoJob != null
+            state.capture.active || state.photoBrowser.open || photoJob != null
         ) return
         val onCamera = seconds in state.selfTimer.cameraSeconds
         scope.launch {
@@ -585,7 +585,7 @@ class WifiRemoteController internal constructor(
         val connection = activeConnection ?: return
         val parent = sessionScope ?: return
         if (_owner.value != id || state.phase != WifiRemotePhase.Ready || !state.canTransferImages ||
-            state.capture == WifiCaptureStatus.Shooting || photoJob != null
+            state.capture.active || photoJob != null
         ) return
         photoPreviewJob?.cancel()
         photoPreviewJob = null
@@ -703,7 +703,12 @@ class WifiRemoteController internal constructor(
                         val result = if (countdownCancelled) {
                             WifiCaptureStatus.Idle
                         } else try {
-                            if (exposure == null) opened.capture() else opened.captureBulb(exposure)
+                            if (exposure != null) opened.captureBulb(exposure)
+                            else opened.capture { focusing ->
+                                updateReady(id) {
+                                    it.copy(capture = if (focusing) WifiCaptureStatus.Focusing else WifiCaptureStatus.Shooting)
+                                }
+                            }
                         } catch (cancelled: CancellationException) {
                             exposure?.phase(BulbPhase.Uncertain)
                             throw cancelled
@@ -797,7 +802,7 @@ class WifiRemoteController internal constructor(
             while (true) {
                 val hadFrames = collectPreview(id, connection)
                 currentCoroutineContext().ensureActive()
-                if (hadFrames || registry.get(id)?.wifiRemote?.capture == WifiCaptureStatus.Shooting) {
+                if (hadFrames || registry.get(id)?.wifiRemote?.capture?.active == true) {
                     nextRetry = 0
                 }
                 val retryDelay = previewRetryDelays.getOrNull(nextRetry) ?: break
@@ -807,7 +812,7 @@ class WifiRemoteController internal constructor(
                 sessions.first {
                     val state = it[id]?.wifiRemote
                     state?.phase == WifiRemotePhase.Ready && !state.photoBrowser.open &&
-                        state.capture != WifiCaptureStatus.Shooting
+                            !state.capture.active
                 }
             }
             updateReady(id) { it.copy(hasLiveView = false, preview = WifiPreviewStatus.Failed) }

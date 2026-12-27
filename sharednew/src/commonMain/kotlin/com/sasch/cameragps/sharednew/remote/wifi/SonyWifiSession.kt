@@ -3,8 +3,6 @@ package com.sasch.cameragps.sharednew.remote.wifi
 import androidx.compose.ui.graphics.ImageBitmap
 import com.diamondedge.logging.logging
 import com.sasch.cameragps.sharednew.remote.BulbExposure
-import kotlin.random.Random
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -26,6 +24,8 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.random.Random
+import kotlin.time.Duration.Companion.seconds
 
 /** The platform supplies network mechanics; Sony session behavior is shared. */
 internal suspend fun openSonyWifiSession(
@@ -163,16 +163,24 @@ private class SonyWifiConnection(
     override suspend fun captureBulb(exposure: BulbExposure): WifiCaptureStatus =
         captureWithBulb(exposure)
 
-    override suspend fun capture(): WifiCaptureStatus = captureWithBulb(null)
+    override suspend fun capture(onFocusing: (Boolean) -> Unit) = captureWithBulb(null, onFocusing)
 
     override suspend fun readSelfTimer() = current?.selfTimer?.read()
     override suspend fun setSelfTimer(seconds: Int) =
         current?.selfTimer?.select(seconds) == true
 
-    private suspend fun captureWithBulb(exposure: BulbExposure?): WifiCaptureStatus {
+    private suspend fun captureWithBulb(
+        exposure: BulbExposure?,
+        onFocusing: (Boolean) -> Unit = {}
+    ): WifiCaptureStatus {
         if (!canCapture) return WifiCaptureStatus.Rejected
         val session = checkNotNull(current)
-        return when (session.shutter.captureStill(exposure, session.selfTimer.selectedSeconds)) {
+        return when (session.shutter.captureStill(
+            exposure,
+            session.selfTimer.selectedSeconds,
+            onFocusing
+        )) {
+            SonyPtpCaptureResult.FocusUnconfirmed -> WifiCaptureStatus.FocusUnconfirmed
             SonyPtpCaptureResult.CaptureEventObserved -> WifiCaptureStatus.Captured
             SonyPtpCaptureResult.StoppedBeforeExposure -> WifiCaptureStatus.Idle
             is SonyPtpCaptureResult.Rejected, SonyPtpCaptureResult.Unsupported -> WifiCaptureStatus.Rejected

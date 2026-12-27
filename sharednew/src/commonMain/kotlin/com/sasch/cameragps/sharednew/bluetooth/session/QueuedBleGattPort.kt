@@ -2,6 +2,7 @@ package com.sasch.cameragps.sharednew.bluetooth.session
 
 import com.sasch.cameragps.sharednew.bluetooth.SonyBluetoothConstants
 import com.sasch.cameragps.sharednew.bluetooth.coordinator.BleGattPort
+import com.sasch.cameragps.sharednew.bluetooth.coordinator.BluetoothCaptureStatus
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperation
 import com.sasch.cameragps.sharednew.bluetooth.transport.BleOperationQueue
 import com.sasch.cameragps.sharednew.bluetooth.transport.BlePeripheralTransport
@@ -85,8 +86,8 @@ internal class QueuedBleGattPort(
         registry.updateIfPresent(identifier) { it.copy(remoteFeatureActive = active) }
     }
 
-    override fun setShutterSequenceActive(identifier: String, active: Boolean) {
-        registry.updateIfPresent(identifier) { it.copy(shutterSequenceActive = active) }
+    override fun setCaptureStatus(identifier: String, status: BluetoothCaptureStatus) {
+        registry.updateIfPresent(identifier) { it.copy(bluetoothCapture = status) }
     }
 
     override fun setLocationDisabledByCamera(identifier: String, disabled: Boolean) {

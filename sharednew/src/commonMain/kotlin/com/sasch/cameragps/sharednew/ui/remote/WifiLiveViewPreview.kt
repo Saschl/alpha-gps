@@ -29,11 +29,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import cameragps.sharednew.generated.resources.Res
+import cameragps.sharednew.generated.resources.bulb_start
+import cameragps.sharednew.generated.resources.bulb_stop
+import cameragps.sharednew.generated.resources.capture_focus_unconfirmed
+import cameragps.sharednew.generated.resources.capture_focusing
 import cameragps.sharednew.generated.resources.fullscreen_24px
 import cameragps.sharednew.generated.resources.fullscreen_exit_24px
 import cameragps.sharednew.generated.resources.wifi_remote_capture
 import cameragps.sharednew.generated.resources.wifi_remote_captured
 import cameragps.sharednew.generated.resources.wifi_remote_fullscreen
+import cameragps.sharednew.generated.resources.wifi_remote_hold_hint
 import cameragps.sharednew.generated.resources.wifi_remote_minimize
 import cameragps.sharednew.generated.resources.wifi_remote_preview_failed
 import cameragps.sharednew.generated.resources.wifi_remote_preview_paused
@@ -41,9 +46,6 @@ import cameragps.sharednew.generated.resources.wifi_remote_preview_waiting
 import cameragps.sharednew.generated.resources.wifi_remote_rejected
 import cameragps.sharednew.generated.resources.wifi_remote_shooting
 import cameragps.sharednew.generated.resources.wifi_remote_uncertain
-import cameragps.sharednew.generated.resources.wifi_remote_hold_hint
-import cameragps.sharednew.generated.resources.bulb_start
-import cameragps.sharednew.generated.resources.bulb_stop
 import com.sasch.cameragps.sharednew.remote.BulbTimerState
 import com.sasch.cameragps.sharednew.remote.ShutterControls
 import com.sasch.cameragps.sharednew.remote.wifi.WifiCaptureStatus
@@ -101,10 +103,11 @@ internal fun WifiFullScreenPreview(
                 Icon(painterResource(Res.drawable.fullscreen_exit_24px),
                     contentDescription = stringResource(Res.string.wifi_remote_minimize), tint = Color.White)
             }
-            val shooting = state.capture == WifiCaptureStatus.Shooting
+            val shooting = state.capture.active
             val captureEnabled = state.canCaptureStill && !shooting && !state.imageTransfer.busy
             val captureLabel = stringResource(
                 if (bulb.canStop) Res.string.bulb_stop
+                else if (state.capture == WifiCaptureStatus.Focusing) Res.string.capture_focusing
                 else if (shooting) Res.string.wifi_remote_shooting else Res.string.wifi_remote_capture
             )
             Column(
@@ -129,6 +132,8 @@ internal fun WifiFullScreenPreview(
                 )
             }
             val result = when (state.capture) {
+                WifiCaptureStatus.Focusing -> Res.string.capture_focusing
+                WifiCaptureStatus.FocusUnconfirmed -> Res.string.capture_focus_unconfirmed
                 WifiCaptureStatus.Captured -> Res.string.wifi_remote_captured
                 WifiCaptureStatus.Uncertain -> Res.string.wifi_remote_uncertain
                 WifiCaptureStatus.Rejected -> Res.string.wifi_remote_rejected

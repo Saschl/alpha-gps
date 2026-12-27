@@ -51,6 +51,6 @@ internal class StoreWifiConnection(image: ImageBitmap) : WifiRemoteConnection {
     override val canTransferImages = true
     override val images = flow { emit(image); awaitCancellation() }
     override val lost = flow<Unit> { awaitCancellation() }
-    override suspend fun capture() = WifiCaptureStatus.Captured
+    override suspend fun capture(onFocusing: (Boolean) -> Unit) = WifiCaptureStatus.Captured
     override suspend fun close() {}
 }
