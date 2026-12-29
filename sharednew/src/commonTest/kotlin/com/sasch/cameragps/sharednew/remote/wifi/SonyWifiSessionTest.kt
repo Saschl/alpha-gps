@@ -41,11 +41,22 @@ class SonyWifiSessionTest : WifiLoggingTest() {
         val operations = mutableListOf<Triple<Int, Int, List<Long>>>()
         val saved = mutableListOf<Byte>()
         var committed = false
+        var drainCapable = false
+        var saveDestination = 0x10L
+        var drainObjectSize = 3L
+        var rejectDrainObject = false
+        var rejectPostviewChunk = false
+        var rejectFullPress = false
+        var emitCaptureEvent = true
+        val drainStates = mutableListOf<Pair<Long, Long>>()
+        var drainStateIndex = 0
+        val controlValues = mutableListOf<Triple<Int, Int, Int>>()
 
         inner class Peer(val session: Int, val event: Boolean) : PtpIpPacketConnection {
             val replies = Channel<PtpIpPacket>(Channel.UNLIMITED)
             var closed = false
             private var mode: Long? = null
+            private var pendingControl: Triple<Int, Int, List<Long>>? = null
             override suspend fun receive() = replies.receive()
             override suspend fun close() {
                 closed = true; replies.close()
@@ -64,19 +75,47 @@ class SonyWifiSessionTest : WifiLoggingTest() {
                 if (packet.type == 3) {
                     replies.send(PtpIpPacket(4, byteArrayOf())); return
                 }
-                if (packet.type != 6) return
                 fun read(at: Int, size: Int) = (0 until size).fold(0L) { n, i ->
                     n or ((packet.body[at + i].toLong() and 255) shl (8 * i))
                 }
-
+                if (packet.type == 12 && pendingControl != null) {
+                    val (controlSession, _, controlParams) = pendingControl!!
+                    pendingControl = null
+                    val controlCode = controlParams[0].toInt()
+                    val value = read(4, 1).toInt()
+                    controlValues += Triple(controlSession, controlCode, value)
+                    val rejected = controlCode == 0xd2c2 && value == 2 && rejectFullPress
+                    replies.send(
+                        PtpIpPacket(
+                            7, number(if (rejected) 0x2019 else 0x2001, 2) +
+                                    number(read(0, 4), 4)
+                        )
+                    )
+                    if (!rejected && controlCode == 0xd2c2 && value == 2 && emitCaptureEvent) {
+                        channels.first { it.event }.replies.trySend(
+                            PtpIpPacket(
+                                8,
+                                byteArrayOf(0x0d, 0x40) + ByteArray(4)
+                            )
+                        )
+                    }
+                    return
+                }
+                if (packet.type != 6) return
                 val code = read(4, 2).toInt()
                 val id = read(6, 4).toInt()
                 val params = (10 until packet.body.size step 4).map { read(it, 4) }
                 operations += Triple(session, code, params)
+                if (code == SonyPtpOperation.SDIO_CONTROL_DEVICE) {
+                    pendingControl = Triple(session, code, params)
+                    return
+                }
                 if (code == 0x9210 && session == blockOpenSession) return
                 val rejected = (code == 0x9210 && session == rejectOpenSession) ||
                         (code == 0x923c && rejectCatalog) ||
-                        (code == 0x9212 && params[1] == 0L && rejectExit)
+                        (code == 0x9212 && params[1] == 0L && rejectExit) ||
+                        (code == 0x1008 && params == listOf(0xffffc001L) && rejectDrainObject) ||
+                        (code == 0x101b && rejectPostviewChunk)
                 if (code == 0x9210 && !rejected) mode = params[1]
                 val data: ByteArray? = when (code) {
                     0x1001 -> {
@@ -84,6 +123,7 @@ class SonyWifiSessionTest : WifiLoggingTest() {
                             listOf(0x1001, 0x1002, 0x1003, 0x9201, 0x9202, 0x9207, 0x9209, 0x923a) +
                                     (if (vendorOpen) listOf(0x9210) else emptyList()) +
                                     (if (contentCatalog) listOf(0x923c, 0x923d) else emptyList()) +
+                                    (if (drainCapable) listOf(0x1008, 0x101b) else emptyList()) +
                                     (if (initialTransfer || mode == 1L) listOf(
                                         0x1004, 0x1007, 0x9211, 0x9212,
                                         if (mtpMetadata) 0x9805 else 0x1008
@@ -106,21 +146,56 @@ class SonyWifiSessionTest : WifiLoggingTest() {
 
                     0x9201 -> ByteArray(8)
                     0x9202 -> {
-                        val controls = if (contentCatalog) listOf(0xd2c1, 0xd2c2, 0xd30f, 0xd313)
-                            else listOf(0xd2c1, 0xd2c2)
-                        number(300, 2) + number(1, 4) + number(0xd295, 2) +
-                                number(controls.size.toLong(), 4) + controls.flatMap { number(it.toLong(), 2).toList() }.toByteArray()
+                        val controls = buildList {
+                            add(0xd2c1); add(0xd2c2)
+                            if (contentCatalog) {
+                                add(0xd30f); add(0xd313)
+                            }
+                            if (drainCapable) {
+                                add(0xd312); add(0xd313)
+                            }
+                        }.distinct()
+                        val properties = buildList {
+                            add(0xd295)
+                            if (drainCapable) {
+                                add(0xd215); add(0xd222)
+                            }
+                        }
+                        number(300, 2) + number(properties.size.toLong(), 4) +
+                                properties.flatMap { number(it.toLong(), 2).toList() }
+                                    .toByteArray() +
+                                number(controls.size.toLong(), 4) +
+                                controls.flatMap { number(it.toLong(), 2).toList() }.toByteArray()
                     }
 
                     0x923c -> ByteArray(140) + number(1, 4) + number(0, 4)
 
-                    0x9209 -> number(1, 8) + number(0xd295, 2) + number(4, 2) +
-                            byteArrayOf(0, 1) + number(0, 2) + number(1, 2) + byteArrayOf(0)
+                    0x9209 -> {
+                        fun property(code: Int, value: Long) = number(code.toLong(), 2) +
+                                number(4, 2) + byteArrayOf(0, 1) + number(0, 2) +
+                                number(value, 2) + byteArrayOf(0)
+
+                        val preparation = property(0xd295, 1)
+                        if (!drainCapable) number(1, 8) + preparation else {
+                            val index = drainStateIndex++
+                            val state = if (drainStates.isEmpty()) 0L to saveDestination
+                            else drainStates[minOf(index, drainStates.lastIndex)]
+                            number(3, 8) + preparation + property(0xd215, state.first) +
+                                    property(0xd222, state.second)
+                        }
+                    }
 
                     0x1004 -> number(1, 4) + number(1, 4)
                     0x1007 -> number(1, 4) + number(7, 4)
-                    0x1008 -> number(1, 4) + number(0x3801, 2) + number(0, 2) + number(3, 4) +
-                            ByteArray(40) + string("DSC0007.JPG") + byteArrayOf(0, 0, 0)
+                    0x1008 -> {
+                        val postview = params == listOf(0xffffc001L)
+                        number(1, 4) + number(0x3801, 2) + number(0, 2) +
+                                number(if (postview) drainObjectSize else 3, 4) + ByteArray(40) +
+                                string(if (postview) "POSTVIEW.JPG" else "DSC0007.JPG") +
+                                byteArrayOf(0, 0, 0)
+                    }
+
+                    0x101b -> ByteArray(params[2].toInt())
 
                     0x9805 -> {
                         fun prop(code: Long, kind: Long, value: ByteArray) =
@@ -453,5 +528,154 @@ class SonyWifiSessionTest : WifiLoggingTest() {
         assertEquals(8, camera.channels.size, "Disconnect must not reopen remote mode")
         assertTrue(camera.channels.all { it.closed })
         assertEquals(1, camera.releaseCount)
+    }
+
+    @Test
+    fun automaticDrainWrapsExactlyOneShutterSequence() = runTest {
+        for (destination in listOf(0x11L, 0x01L)) {
+            val camera = Camera().apply {
+                version = "4.00"
+                drainCapable = true
+                saveDestination = destination
+                drainStates += listOf(
+                    0L to destination,
+                    0L to destination,
+                    0x8001L to destination,
+                    0L to destination,
+                )
+            }
+            val connection = camera.open(backgroundScope)
+            try {
+                assertEquals(WifiCaptureStatus.Captured, connection.capture())
+                assertEquals(1, camera.controlValues.count { it.second == 0xd2c2 && it.third == 2 })
+                assertEquals(4, camera.drainStateIndex)
+                assertEquals(1, camera.operations.count { it.second == 0x1008 })
+                assertEquals(1, camera.operations.count { it.second == 0x101b })
+                assertEquals(0xd312, camera.controlValues.first().second)
+                assertEquals(2, camera.controlValues.first().third)
+                assertTrue(camera.controlValues.indexOfFirst { it.second == 0xd2c1 } > 0)
+                assertEquals(0xd312, camera.controlValues.last().second)
+                assertEquals(1, camera.controlValues.last().third)
+                assertTrue(camera.operations.none { it.second == 0x920c || it.second == 0x9205 })
+            } finally {
+                connection.close()
+            }
+        }
+    }
+
+    @Test
+    fun failedPreDrainRejectsCaptureWithoutAnyShutterPress() = runTest {
+        val camera = Camera().apply {
+            version = "4.00"
+            drainCapable = true
+            saveDestination = 0x11
+            rejectDrainObject = true
+            drainStates += listOf(0L to 0x11L, 0x8001L to 0x11L)
+        }
+        val connection = camera.open(backgroundScope)
+        try {
+            assertEquals(WifiCaptureStatus.Rejected, connection.capture())
+            assertTrue(camera.controlValues.none { it.second == 0xd2c1 || it.second == 0xd2c2 })
+            assertEquals(2, camera.drainStateIndex)
+            assertEquals(1, camera.operations.count { it.second == 0x1008 })
+            assertTrue(camera.operations.none { it.second == 0x101b })
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun failedPostDrainIsUncertainAndDoesNotRetryShutterOrChunk() = runTest {
+        val camera = Camera().apply {
+            version = "4.00"
+            drainCapable = true
+            saveDestination = 0x11
+            rejectPostviewChunk = true
+            emitCaptureEvent = false
+            drainStates += listOf(
+                0L to 0x11L,
+                0L to 0x11L,
+                0x8001L to 0x11L,
+            )
+        }
+        val connection = camera.open(backgroundScope)
+        try {
+            assertEquals(WifiCaptureStatus.Uncertain, connection.capture())
+            assertTrue(
+                testScheduler.currentTime < 35_000,
+                "Post-drain failure must cancel event wait"
+            )
+            assertEquals(1, camera.controlValues.count { it.second == 0xd2c2 && it.third == 2 })
+            assertEquals(1, camera.operations.count { it.second == 0x101b })
+            assertEquals(3, camera.drainStateIndex)
+            assertTrue(camera.operations.none { it.second == 0x920c })
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun captureEventWithoutPostviewObjectIsUncertain() = runTest {
+        val camera = Camera().apply {
+            version = "4.00"
+            drainCapable = true
+            saveDestination = 0x11
+            drainStates += listOf(0L to 0x11L, 0L to 0x11L)
+        }
+        val connection = camera.open(backgroundScope)
+        try {
+            assertEquals(WifiCaptureStatus.Uncertain, connection.capture())
+            assertEquals(1, camera.controlValues.count { it.second == 0xd2c2 && it.third == 2 })
+            assertTrue(camera.operations.none { it.second == 0x1008 || it.second == 0x101b })
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun nonDrainingConfigurationsKeepExistingCapturePath() = runTest {
+        for ((drainCapable, destination) in listOf(
+            false to 0x10L,
+            true to 0x10L,
+        )) {
+            val camera = Camera().apply {
+                version = "4.00"
+                this.drainCapable = drainCapable
+                saveDestination = destination
+            }
+            val connection = camera.open(backgroundScope)
+            try {
+                val started = testScheduler.currentTime
+                assertEquals(WifiCaptureStatus.Captured, connection.capture())
+                assertTrue(testScheduler.currentTime - started < 35_000)
+                assertEquals(1, camera.controlValues.count { it.second == 0xd2c2 && it.third == 2 })
+                assertEquals(if (drainCapable) 1 else 0, camera.drainStateIndex)
+                assertTrue(camera.operations.none { it.second == 0x1008 || it.second == 0x101b })
+                assertTrue(camera.controlValues.none { it.second == 0xd312 })
+            } finally {
+                connection.close()
+            }
+        }
+    }
+
+    @Test
+    fun definiteFullPressRejectionDoesNotPostDrainOrRetry() = runTest {
+        val camera = Camera().apply {
+            version = "4.00"
+            drainCapable = true
+            saveDestination = 0x11
+            rejectFullPress = true
+            emitCaptureEvent = false
+            drainStates += listOf(0L to 0x11L, 0L to 0x11L)
+        }
+        val connection = camera.open(backgroundScope)
+        try {
+            assertEquals(WifiCaptureStatus.Rejected, connection.capture())
+            assertEquals(1, camera.controlValues.count { it.second == 0xd2c2 && it.third == 2 })
+            assertEquals(2, camera.drainStateIndex)
+            assertTrue(camera.operations.none { it.second == 0x1008 || it.second == 0x101b })
+        } finally {
+            connection.close()
+        }
     }
 }

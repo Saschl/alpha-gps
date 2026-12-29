@@ -1,5 +1,6 @@
 package com.sasch.cameragps.sharednew.remote.wifi
 
+import com.diamondedge.logging.logging
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -37,6 +38,8 @@ internal class SonyCaptureMeter(
     private val capabilities: SonyPtpInitializationResult.Ready,
     private val events: PtpIpEventMonitor?,
 ) {
+    private val log = logging("SonyCaptureMeter")
+
     private companion object {
         const val GET_PROPERTIES = 0x9209
         const val FOCUS_MODE = 0x500a
@@ -93,7 +96,10 @@ internal class SonyCaptureMeter(
         val params =
             if ((capabilities.vendorCodeVersion ?: 0) >= 310) listOf(0L, 1L) else listOf(0L)
         val result = commands.executeDataIn(GET_PROPERTIES, params, operationTimeoutMs = 1_000)
-        if (result !is PtpIpTransactionResult.Response || result.response.code != 0x2001) return null
+        if (result !is PtpIpTransactionResult.Response || result.response.code != 0x2001) {
+            log.d { "Wi-Fi capture meter read failed: ${result.diagnosticSummary()}" }
+            return null
+        }
         val data = result.data ?: return null
         val properties = try {
             SonyCameraProperties.parse(data, capabilities.extendedInfo.controlCodes, selected)
@@ -104,10 +110,15 @@ internal class SonyCaptureMeter(
         }
 
         fun value(key: Int) = properties[key]?.takeIf { it.enabled }?.value
-        return SonyCaptureReading(
+        val reading = SonyCaptureReading(
             value(FOCUS_MODE),
             value(FOCUS_INDICATION)?.and(255),
             value(SHUTTER_SPEED)
         )
+        log.d {
+            "Wi-Fi capture meter focusMode=${reading.focusMode} " +
+                    "indication=${reading.indication} shutterSpeed=${reading.speed}"
+        }
+        return reading
     }
 }

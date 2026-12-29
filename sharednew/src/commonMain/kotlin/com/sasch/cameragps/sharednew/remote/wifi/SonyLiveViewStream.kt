@@ -38,6 +38,7 @@ internal class SonyLiveViewStream(
     private val events: PtpIpEventMonitor,
     private val http: SonyLiveViewHttpTransport,
     private val decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val postview: SonyPostViewDrain? = null,
 ) {
     private val log = logging()
     private var collecting = false
@@ -60,6 +61,7 @@ internal class SonyLiveViewStream(
             }
             collecting = true
             var stream: SonyLiveViewByteStream? = null
+            var postviewLease: SonyPostViewLease? = null
             var postviewDisableAttempted = false
             var liveviewAttempted = false
             val eventWatcher = launch {
@@ -67,12 +69,15 @@ internal class SonyLiveViewStream(
                 error("Live-view event channel closed")
             }
             try {
-                if (enableControls && capabilities.extendedInfo.supportsControl(POSTVIEW_ENABLE)) {
+                postviewLease = postview?.acquire()
+                if (enableControls && capabilities.extendedInfo.supportsControl(POSTVIEW_ENABLE) &&
+                    (postview == null ||
+                            postviewLease?.mode == SonyPostViewLeaseMode.Unsupported ||
+                            postviewLease?.mode == SonyPostViewLeaseMode.CameraOnly)
+                ) {
                     postviewDisableAttempted = true
-                    // Temporary mitigation: keep postview disabled until captured objects are
-                    // drained and their handles are released. This does not change the camera's
-                    // Still Image Save Destination setting.
-                    control(POSTVIEW_ENABLE, false)
+                    // Fallback for cameras without a safe drain policy. This never changes d222.
+                    control(POSTVIEW_ENABLE, false, mandatory = true)
                 }
                 if (enableControls) {
                     liveviewAttempted = true
@@ -102,12 +107,24 @@ internal class SonyLiveViewStream(
                         stream?.close()
                     } finally {
                         try {
-                            if (liveviewAttempted) control(SonyPtpControlCode.LIVE_VIEW_ENABLE, false)
+                            if (liveviewAttempted) control(
+                                SonyPtpControlCode.LIVE_VIEW_ENABLE,
+                                false,
+                                mandatory = true
+                            )
                         } finally {
                             try {
-                                if (postviewDisableAttempted) control(POSTVIEW_ENABLE, false)
+                                if (postviewDisableAttempted) control(
+                                    POSTVIEW_ENABLE,
+                                    false,
+                                    mandatory = true
+                                )
                             } finally {
-                                collecting = false
+                                try {
+                                    postviewLease?.release()
+                                } finally {
+                                    collecting = false
+                                }
                             }
                         }
                     }
@@ -139,11 +156,17 @@ internal class SonyLiveViewStream(
         }
     }
 
-    private suspend fun control(code: Int, down: Boolean): PtpIpTransactionResult {
+    private suspend fun control(
+        code: Int,
+        down: Boolean,
+        mandatory: Boolean = false,
+    ): PtpIpTransactionResult {
         val params = if ((capabilities.vendorCodeVersion ?: 0) >= 310) listOf(code.toLong(), 1L)
         else listOf(code.toLong())
         return commands.executeDataOut(SonyPtpOperation.SDIO_CONTROL_DEVICE, params,
-            byteArrayOf(if (down) 2 else 1, 0), operationTimeoutMs = 3_000).also {
+            byteArrayOf(if (down) 2 else 1, 0), operationTimeoutMs = 3_000,
+            mandatory = mandatory
+        ).also {
             log.d { "Wi-Fi live-view control=0x${code.toString(16)} enabled=$down ${it.diagnosticSummary()}" }
         }
     }

@@ -36,7 +36,7 @@ class PtpIpCommandQueueTest : WifiLoggingTest() {
         val transport = FakeTransport()
         val queue = PtpIpCommandQueue(transport, backgroundScope, timeoutMs = 100)
         val first = async { queue.executeNoData(0xD2C6) }
-        val second = async { queue.executeNoData(0xD2C6) }
+        val second = async { queue.executeDataIn(0xD2C6, operationTimeoutMs = 200) }
         runCurrent()
         assertEquals(1, transport.sent.size)
 
@@ -51,6 +51,56 @@ class PtpIpCommandQueueTest : WifiLoggingTest() {
         runCurrent()
         assertEquals(0x2001, assertIs<PtpIpTransactionResult.Response>(second.await()).response.code)
         assertEquals(2, transport.sent.size) // two deliberate calls, no automatic repeat
+        queue.close()
+    }
+
+    @Test
+    fun queueWaitingCountsTowardCallerDeadlineWithoutSendingCancelledWork() = runTest {
+        val transport = FakeTransport()
+        val queue = PtpIpCommandQueue(transport, backgroundScope, timeoutMs = 500)
+        val first = async { queue.executeNoData(0x1002) }
+        val second = async { queue.executeDataIn(0x1001, operationTimeoutMs = 50) }
+        runCurrent()
+        assertEquals(1, transport.sent.size)
+        advanceTimeBy(50)
+        runCurrent()
+        assertEquals(PtpIpTransactionResult.Uncertain, second.await())
+        assertTrue(!first.isCompleted)
+        assertEquals(1, transport.sent.size)
+        advanceTimeBy(450)
+        runCurrent()
+        assertEquals(PtpIpTransactionResult.Uncertain, first.await())
+        assertEquals(1, transport.sent.size, "Cancelled queued work is skipped, not retried")
+        queue.close()
+    }
+
+    @Test
+    fun mandatoryCleanupWaitsForEmissionBeyondOrdinaryCallerDeadline() = runTest {
+        val transport = FakeTransport()
+        val queue = PtpIpCommandQueue(transport, backgroundScope)
+        val blocker = async { queue.executeDataIn(0x1001, operationTimeoutMs = 200) }
+        val cleanup = async {
+            queue.executeDataOut(
+                0x9207,
+                listOf(0xd2c1),
+                byteArrayOf(1, 0),
+                operationTimeoutMs = 50,
+                mandatory = true,
+            )
+        }
+        runCurrent()
+        assertEquals(1, transport.sent.size)
+        advanceTimeBy(50)
+        runCurrent()
+        assertTrue(!cleanup.isCompleted)
+        advanceTimeBy(150)
+        runCurrent()
+        assertEquals(PtpIpTransactionResult.Uncertain, blocker.await())
+        assertEquals(listOf(6, 6, 9, 12), transport.sent.map { it.type })
+        assertEquals(1, transport.sent.last().body[4].toInt())
+        transport.replies.send(response(2))
+        runCurrent()
+        assertIs<PtpIpTransactionResult.Response>(cleanup.await())
         queue.close()
     }
 

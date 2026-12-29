@@ -1,5 +1,6 @@
 package com.sasch.cameragps.sharednew.remote.wifi
 
+import com.diamondedge.logging.logging
 import com.sasch.cameragps.sharednew.remote.BulbExposure
 import com.sasch.cameragps.sharednew.remote.BulbPhase
 import kotlinx.coroutines.CoroutineStart
@@ -45,37 +46,59 @@ internal class SonyPtpShutter(
         require(confirmationTimeoutMs > 0)
     }
 
+    private val log = logging("SonyPtpShutter")
     private var captureInProgress = false // Called from the owning Main.immediate scope.
 
-    private suspend fun control(code: Int, down: Boolean): PtpIpTransactionResult {
+    private suspend fun control(
+        code: Int,
+        down: Boolean,
+        mandatory: Boolean = false
+    ): PtpIpTransactionResult {
         val params = if ((capabilities.vendorCodeVersion ?: 0) >= 310) listOf(code.toLong(), 1L)
         else listOf(code.toLong())
-        return commands.executeDataOut(SonyPtpOperation.SDIO_CONTROL_DEVICE, params,
-            byteArrayOf(if (down) 2 else 1, 0), operationTimeoutMs = if (down) 15_000 else 3_000)
+        val result = commands.executeDataOut(
+            SonyPtpOperation.SDIO_CONTROL_DEVICE, params,
+            byteArrayOf(if (down) 2 else 1, 0), operationTimeoutMs = if (down) 15_000 else 3_000,
+            mandatory = mandatory
+        )
+        log.d {
+            "Wi-Fi shutter control=0x${code.toString(16)} down=$down " +
+                    "mandatory=$mandatory ${result.diagnosticSummary()}"
+        }
+        return result
     }
 
     suspend fun captureStill(
         bulb: BulbExposure? = null,
         cameraDelaySeconds: Int = 0,
+        /** Runs after releases following a full-press attempt; false finishes as Uncertain. */
+        afterExposure: (suspend () -> Boolean)? = null,
         onFocusing: (Boolean) -> Unit = {},
     ): SonyPtpCaptureResult {
         if (!capabilities.deviceInfo.supports(SonyPtpOperation.SDIO_CONTROL_DEVICE) ||
             !capabilities.extendedInfo.supportsControl(SonyPtpControlCode.HALF_PRESS) ||
             !capabilities.extendedInfo.supportsControl(SonyPtpControlCode.FULL_PRESS)) {
+            log.d { "Wi-Fi shutter result=Unsupported" }
             return SonyPtpCaptureResult.Unsupported
         }
-        if (captureInProgress) return SonyPtpCaptureResult.Busy
+        if (captureInProgress) {
+            log.d { "Wi-Fi shutter result=Busy" }
+            return SonyPtpCaptureResult.Busy
+        }
         captureInProgress = true
-        return try {
-            pressAndRelease(bulb, cameraDelaySeconds.coerceAtLeast(0), onFocusing)
+        val result = try {
+            pressAndRelease(bulb, cameraDelaySeconds.coerceAtLeast(0), afterExposure, onFocusing)
         } finally {
             captureInProgress = false
         }
+        log.d { "Wi-Fi shutter result=$result" }
+        return result
     }
 
     private suspend fun pressAndRelease(
         bulb: BulbExposure?,
         cameraDelaySeconds: Int,
+        afterExposure: (suspend () -> Boolean)?,
         onFocusing: (Boolean) -> Unit,
     ): SonyPtpCaptureResult = coroutineScope {
         var halfMayBePressed = false
@@ -119,7 +142,7 @@ internal class SonyPtpShutter(
             withContext(NonCancellable) {
                 if (fullMayBePressed) {
                     val release = try {
-                        control(SonyPtpControlCode.FULL_PRESS, down = false)
+                        control(SonyPtpControlCode.FULL_PRESS, down = false, mandatory = true)
                     } catch (_: Exception) {
                         null
                     }
@@ -129,7 +152,7 @@ internal class SonyPtpShutter(
                 }
                 if (halfMayBePressed) {
                     val release = try {
-                        control(SonyPtpControlCode.HALF_PRESS, down = false)
+                        control(SonyPtpControlCode.HALF_PRESS, down = false, mandatory = true)
                     } catch (_: Exception) {
                         null
                     }
@@ -140,10 +163,19 @@ internal class SonyPtpShutter(
             }
             if (!submitted || releaseFailed) captureEvent?.cancel()
         }
+        if (!releaseFailed && attempt == SonyPtpCaptureResult.Submitted) {
+            bulb?.phase(BulbPhase.Processing)
+        }
+        val waitForConfirmation = if (fullMayBePressed &&
+            attempt !is SonyPtpCaptureResult.Rejected && afterExposure != null
+        ) afterExposure() else true
         if (releaseFailed) SonyPtpCaptureResult.Uncertain
         else if (attempt != SonyPtpCaptureResult.Submitted) attempt
-        else try {
-            bulb?.phase(BulbPhase.Processing)
+        else if (!waitForConfirmation) {
+            // coroutineScope also waits for children; cancel the pending event wait explicitly.
+            captureEvent?.cancel()
+            SonyPtpCaptureResult.Uncertain
+        } else try {
             val confirmed = if (bulb == null) captureEvent?.await() else
                 withTimeoutOrNull(bulb.elapsed + 30.seconds) { captureEvent?.await() }
             when {

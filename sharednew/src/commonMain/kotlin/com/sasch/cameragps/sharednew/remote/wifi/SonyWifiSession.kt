@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /** The platform supplies network mechanics; Sony session behavior is shared. */
 internal suspend fun openSonyWifiSession(
@@ -88,14 +89,19 @@ private class SonyWifiConnection(
             decodePreview,
             store
         )
+        val postview = SonyPostViewDrain(ptp.commands, ready)
         val shutter = SonyPtpShutter(ptp.commands, ready, ptp.events)
         val selfTimer = SonySelfTimer(ptp.commands, ready)
-        val preview = SonyLiveViewStream(ptp.commands, ready, ptp.events, http)
+        val preview = SonyLiveViewStream(ptp.commands, ready, ptp.events, http, postview = postview)
         val endpoint = SonyLiveViewEndpointResolver(ptp.commands, ready)
 
         suspend fun close() {
             try {
-                ptp.close()
+                try {
+                    postview.close()
+                } finally {
+                    ptp.close()
+                }
             } finally {
                 scope.cancel()
             }
@@ -174,18 +180,102 @@ private class SonyWifiConnection(
         onFocusing: (Boolean) -> Unit = {}
     ): WifiCaptureStatus {
         if (!canCapture) return WifiCaptureStatus.Rejected
+        val captureStarted = TimeSource.Monotonic.markNow()
         val session = checkNotNull(current)
-        return when (session.shutter.captureStill(
-            exposure,
-            session.selfTimer.selectedSeconds,
-            onFocusing
-        )) {
-            SonyPtpCaptureResult.FocusUnconfirmed -> WifiCaptureStatus.FocusUnconfirmed
-            SonyPtpCaptureResult.CaptureEventObserved -> WifiCaptureStatus.Captured
-            SonyPtpCaptureResult.StoppedBeforeExposure -> WifiCaptureStatus.Idle
-            is SonyPtpCaptureResult.Rejected, SonyPtpCaptureResult.Unsupported -> WifiCaptureStatus.Rejected
-            else -> WifiCaptureStatus.Uncertain
+        val lease = session.postview.acquire()
+        log.d {
+            "Wi-Fi capture postview mode=${lease.mode} " +
+                    "destination=${lease.destination?.toString(16)}"
         }
+        if (lease.mode == SonyPostViewLeaseMode.Failed) {
+            log.w {
+                "Wi-Fi capture not started; postview initialization failed: ${lease.failure} " +
+                        "elapsedMs=${captureStarted.elapsedNow().inWholeMilliseconds}"
+            }
+            return WifiCaptureStatus.Rejected
+        }
+        if (!lease.draining) {
+            val result = captureWithShutter(session, exposure, onFocusing)
+            val status = result.toWifiStatus()
+            log.d {
+                "Wi-Fi capture completed mode=${lease.mode} result=$result status=$status " +
+                        "elapsedMs=${captureStarted.elapsedNow().inWholeMilliseconds}"
+            }
+            return status
+        }
+
+        try {
+            when (val drained = lease.drainBeforeCapture()) {
+                is SonyPostViewDrainResult.Drained -> log.d {
+                    "Wi-Fi pre-capture postview drain complete; objects=${drained.objects} bytes=${drained.bytes}"
+                }
+
+                else -> {
+                    log.w {
+                        "Wi-Fi capture not started; pre-capture postview drain failed: $drained " +
+                                "elapsedMs=${captureStarted.elapsedNow().inWholeMilliseconds}"
+                    }
+                    return WifiCaptureStatus.Rejected
+                }
+            }
+            var postDrain: SonyPostViewDrainResult? = null
+            val result = captureWithShutter(session, exposure, onFocusing) {
+                val drained = lease.drainAfterCapture()
+                postDrain = drained
+                // A failed drain makes the camera state uncertain now; do not wait for an event
+                // timeout or issue another shutter command.
+                drained !is SonyPostViewDrainResult.Failed
+            }
+            val status = result.toWifiStatus()
+            val finalStatus = when (val drained = postDrain) {
+                is SonyPostViewDrainResult.Failed -> {
+                    log.w { "Wi-Fi post-capture drain failed; shutter state is uncertain: ${drained.reason}" }
+                    WifiCaptureStatus.Uncertain
+                }
+
+                SonyPostViewDrainResult.NoObject -> {
+                    log.w { "Wi-Fi post-capture found no object; shutter result=$result status=$status" }
+                    if (status == WifiCaptureStatus.Captured) WifiCaptureStatus.Uncertain else status
+                }
+
+                is SonyPostViewDrainResult.Drained -> {
+                    log.d {
+                        "Wi-Fi post-capture drain complete; objects=${drained.objects} " +
+                                "bytes=${drained.bytes}"
+                    }
+                    status
+                }
+
+                else -> status
+            }
+            log.d {
+                "Wi-Fi capture completed result=$result postDrain=$postDrain " +
+                        "status=$finalStatus elapsedMs=${captureStarted.elapsedNow().inWholeMilliseconds}"
+            }
+            return finalStatus
+        } finally {
+            withContext(NonCancellable) { lease.release() }
+        }
+    }
+
+    private suspend fun captureWithShutter(
+        session: Session,
+        exposure: BulbExposure?,
+        onFocusing: (Boolean) -> Unit,
+        afterExposure: (suspend () -> Boolean)? = null,
+    ) = session.shutter.captureStill(
+        exposure,
+        session.selfTimer.selectedSeconds,
+        afterExposure,
+        onFocusing,
+    )
+
+    private fun SonyPtpCaptureResult.toWifiStatus() = when (this) {
+        SonyPtpCaptureResult.FocusUnconfirmed -> WifiCaptureStatus.FocusUnconfirmed
+        SonyPtpCaptureResult.CaptureEventObserved -> WifiCaptureStatus.Captured
+        SonyPtpCaptureResult.StoppedBeforeExposure -> WifiCaptureStatus.Idle
+        is SonyPtpCaptureResult.Rejected, SonyPtpCaptureResult.Unsupported -> WifiCaptureStatus.Rejected
+        else -> WifiCaptureStatus.Uncertain
     }
 
     override suspend fun turnOffWifi(): WifiShutdownStatus = current?.let {

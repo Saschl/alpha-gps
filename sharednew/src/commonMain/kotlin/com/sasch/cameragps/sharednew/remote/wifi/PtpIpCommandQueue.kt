@@ -5,10 +5,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedSendChannelException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -37,7 +41,8 @@ internal class PtpIpCommandQueue(
     }
 
     private class Pending(val code: Int, val parameters: List<Long>, val dataIn: Boolean,
-                          val dataOut: ByteArray?, val timeoutMs: Long, val maxDataBytes: Int
+                          val dataOut: ByteArray?, val timeoutMs: Long, val maxDataBytes: Int,
+                          val mandatory: Boolean
     ) {
         val result = CompletableDeferred<PtpIpTransactionResult>()
     }
@@ -49,7 +54,7 @@ internal class PtpIpCommandQueue(
     private val worker: Job = scope.launch {
         try {
             for (pending in requests) {
-                if (pending.result.isCancelled) continue
+                if (pending.result.isCancelled && !pending.mandatory) continue
                 active = pending
                 val result = try {
                     withTimeout(pending.timeoutMs.milliseconds) {
@@ -126,30 +131,54 @@ internal class PtpIpCommandQueue(
             maxDataBytes = maxDataBytes
         )
 
+    /** Mandatory releases/disables wait for worker emission and are not skipped after cancellation. */
     suspend fun executeDataOut(code: Int, parameters: List<Long>, data: ByteArray,
-                               operationTimeoutMs: Long = timeoutMs): PtpIpTransactionResult {
+                               operationTimeoutMs: Long = timeoutMs,
+                               mandatory: Boolean = false
+    ): PtpIpTransactionResult {
         require(data.size <= PtpIpPacketCodec.MAX_PACKET_BYTES - 12)
         return execute(code, parameters, dataIn = false, dataOut = data.copyOf(),
-            operationTimeoutMs = operationTimeoutMs)
+            operationTimeoutMs = operationTimeoutMs, mandatory = mandatory
+        )
     }
 
     private suspend fun execute(code: Int, parameters: List<Long>, dataIn: Boolean,
                                 dataOut: ByteArray?, operationTimeoutMs: Long = timeoutMs,
-                                maxDataBytes: Int = 8 * 1024 * 1024
+                                maxDataBytes: Int = 8 * 1024 * 1024,
+                                mandatory: Boolean = false
     ): PtpIpTransactionResult {
         require(operationTimeoutMs > 0)
         require(maxDataBytes in 0..8 * 1024 * 1024)
-        val pending =
-            Pending(code, parameters.toList(), dataIn, dataOut, operationTimeoutMs, maxDataBytes)
+        val pending = Pending(
+            code, parameters.toList(), dataIn, dataOut, operationTimeoutMs, maxDataBytes, mandatory
+        )
         return try {
-            // Scrolling can temporarily fill the queue with thumbnail reads.
-            if (dataIn) requests.send(pending)
-            else if (!requests.trySend(pending).isSuccess) return PtpIpTransactionResult.Closed
-            pending.result.await()
+            if (mandatory) {
+                // Safety cleanup must reach the wire even if its caller is cancelled or a response
+                // is slow. The worker's own timeout still bounds the wait after emission.
+                withContext(NonCancellable) { requests.send(pending) }
+                pending.result.await()
+            } else {
+                // Ordinary caller deadlines include queue waiting. The worker keeps its own deadline
+                // for a command already on the wire; cancelling this waiter never retries it.
+                withTimeout(operationTimeoutMs.milliseconds) {
+                    // Scrolling can temporarily fill the queue with thumbnail reads.
+                    if (dataIn) requests.send(pending)
+                    else if (!requests.trySend(pending).isSuccess) {
+                        return@withTimeout PtpIpTransactionResult.Closed
+                    }
+                    pending.result.await()
+                }
+            }
+        } catch (_: TimeoutCancellationException) {
+            if (!mandatory) pending.result.cancel()
+            // An outer caller deadline must remain cancellation, not become a command result.
+            currentCoroutineContext().ensureActive()
+            PtpIpTransactionResult.Uncertain
         } catch (_: ClosedSendChannelException) {
             PtpIpTransactionResult.Closed
         } catch (cancelled: CancellationException) {
-            pending.result.cancel()
+            if (!mandatory) pending.result.cancel()
             throw cancelled
         }
     }

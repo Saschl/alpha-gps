@@ -326,4 +326,101 @@ class SonyPtpShutterTest : WifiLoggingTest() {
         assertTrue(transport.sent.filter { it.type == 6 }.all { it.body[10] == 0xc1.toByte() })
         queue.close()
     }
+
+    @Test
+    fun postExposureCallbackRunsAfterReleasesAndCanFinishUncertain() = runTest {
+        val transport = Transport()
+        val eventConnection = TestEventConnection()
+        val monitor = PtpIpEventMonitor(eventConnection, backgroundScope)
+        val queue = PtpIpCommandQueue(transport, backgroundScope)
+        val shutter = SonyPtpShutter(queue, ready(), monitor)
+        (1..4).forEach(transport::response)
+        var callbacks = 0
+        val result = shutter.captureStill(afterExposure = {
+            callbacks++
+            assertEquals(
+                listOf(2, 2, 1, 1),
+                transport.sent.filter { it.type == 12 }.map { it.body[4].toInt() },
+            )
+            false
+        })
+        assertEquals(SonyPtpCaptureResult.Uncertain, result)
+        assertEquals(1, callbacks)
+        assertTrue(testScheduler.currentTime < 35_000, "Pending event child must not delay failure")
+        queue.close()
+        monitor.close()
+    }
+
+    @Test
+    fun uncertainFullPressRunsCallbackWithoutAnotherShutterSequence() = runTest {
+        val transport = Transport()
+        val queue = PtpIpCommandQueue(transport, backgroundScope)
+        val shutter = SonyPtpShutter(queue, ready())
+        transport.response(1)
+        transport.onSend = { packet ->
+            if (packet.type == 12 && packet.body[4].toInt() == 1) {
+                val id = (0..3).fold(0) { value, index ->
+                    value or ((packet.body[index].toInt() and 255) shl (index * 8))
+                }
+                transport.response(id)
+            }
+        }
+        var callbacks = 0
+        val result = shutter.captureStill(afterExposure = {
+            callbacks++
+            assertEquals(
+                listOf(2, 2, 1, 1),
+                transport.sent.filter { it.type == 12 }.map { it.body[4].toInt() },
+            )
+            false
+        })
+        assertEquals(SonyPtpCaptureResult.Uncertain, result)
+        assertEquals(1, callbacks)
+        assertTrue(testScheduler.currentTime >= 15_000, "Full press must actually time out")
+        assertEquals(
+            listOf(0xd2c1, 0xd2c2, 0xd2c2, 0xd2c1),
+            transport.sent.filter { it.type == 6 }.map { packet ->
+                (packet.body[10].toInt() and 0xff) or
+                        ((packet.body[11].toInt() and 0xff) shl 8)
+            },
+        )
+        queue.close()
+    }
+
+    @Test
+    fun backloggedPressTimeoutStillEmitsMandatoryRelease() = runTest {
+        val transport = Transport()
+        val queue = PtpIpCommandQueue(transport, backgroundScope)
+        val shutter = SonyPtpShutter(queue, ready())
+        val blocker = async { queue.executeDataIn(0x1001, operationTimeoutMs = 14_000) }
+        val result = async { shutter.captureStill() }
+        runCurrent()
+        assertEquals(1, transport.sent.size)
+        advanceTimeBy(14_000)
+        runCurrent()
+        assertEquals(PtpIpTransactionResult.Uncertain, blocker.await())
+        assertEquals(listOf(2), transport.sent.filter { it.type == 12 }.map { it.body[4].toInt() })
+        advanceTimeBy(1_000)
+        runCurrent()
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals(listOf(2), transport.sent.filter { it.type == 12 }.map { it.body[4].toInt() })
+        advanceTimeBy(11_000)
+        runCurrent()
+        assertEquals(
+            listOf(2, 1),
+            transport.sent.filter { it.type == 12 }.map { it.body[4].toInt() },
+            "Release must be emitted after the active press worker times out",
+        )
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals(SonyPtpCaptureResult.Uncertain, result.await())
+        assertEquals(1, transport.sent.filter { it.type == 12 && it.body[4].toInt() == 2 }.size)
+        assertTrue(transport.sent.filter { it.type == 6 && it.body.size >= 18 }.none { packet ->
+            val code = (packet.body[10].toInt() and 0xff) or
+                    ((packet.body[11].toInt() and 0xff) shl 8)
+            code == 0xd2c2
+        })
+        queue.close()
+    }
 }
