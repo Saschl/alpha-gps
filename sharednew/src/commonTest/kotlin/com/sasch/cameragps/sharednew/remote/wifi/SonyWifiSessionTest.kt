@@ -1,6 +1,7 @@
 package com.sasch.cameragps.sharednew.remote.wifi
 
 import com.sasch.cameragps.sharednew.bluetooth.session.CameraSessionRegistry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -9,6 +10,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -43,6 +45,10 @@ class SonyWifiSessionTest : WifiLoggingTest() {
         var committed = false
         var drainCapable = false
         var saveDestination = 0x10L
+        val destinationWrites = mutableListOf<Triple<Int, Int, ByteArray>>()
+        var rejectDestinationWrite = false
+        var blockNextPostviewChunk = false
+        var postviewChunkGate: CompletableDeferred<Unit>? = null
         var drainObjectSize = 3L
         var rejectDrainObject = false
         var rejectPostviewChunk = false
@@ -57,6 +63,7 @@ class SonyWifiSessionTest : WifiLoggingTest() {
             var closed = false
             private var mode: Long? = null
             private var pendingControl: Triple<Int, Int, List<Long>>? = null
+            private var pendingDestination: Triple<Int, Int, List<Long>>? = null
             override suspend fun receive() = replies.receive()
             override suspend fun close() {
                 closed = true; replies.close()
@@ -77,6 +84,27 @@ class SonyWifiSessionTest : WifiLoggingTest() {
                 }
                 fun read(at: Int, size: Int) = (0 until size).fold(0L) { n, i ->
                     n or ((packet.body[at + i].toLong() and 255) shl (8 * i))
+                }
+                if (packet.type == 12 && pendingDestination != null) {
+                    val (destinationSession, _, destinationParams) = pendingDestination!!
+                    pendingDestination = null
+                    val payload = packet.body.copyOfRange(4, packet.body.size)
+                    destinationWrites += Triple(
+                        destinationSession, destinationParams[0].toInt(), payload
+                    )
+                    if (!rejectDestinationWrite) {
+                        saveDestination = payload.indices.fold(0L) { value, index ->
+                            value or ((payload[index].toLong() and 255) shl (8 * index))
+                        }
+                    }
+                    replies.send(
+                        PtpIpPacket(
+                            7,
+                            number(if (rejectDestinationWrite) 0x2019 else 0x2001, 2) +
+                                    number(read(0, 4), 4)
+                        )
+                    )
+                    return
                 }
                 if (packet.type == 12 && pendingControl != null) {
                     val (controlSession, _, controlParams) = pendingControl!!
@@ -110,12 +138,20 @@ class SonyWifiSessionTest : WifiLoggingTest() {
                     pendingControl = Triple(session, code, params)
                     return
                 }
+                if (code == 0x9205) {
+                    pendingDestination = Triple(session, code, params)
+                    return
+                }
                 if (code == 0x9210 && session == blockOpenSession) return
                 val rejected = (code == 0x9210 && session == rejectOpenSession) ||
                         (code == 0x923c && rejectCatalog) ||
                         (code == 0x9212 && params[1] == 0L && rejectExit) ||
                         (code == 0x1008 && params == listOf(0xffffc001L) && rejectDrainObject) ||
                         (code == 0x101b && rejectPostviewChunk)
+                if (code == 0x101b && blockNextPostviewChunk) {
+                    blockNextPostviewChunk = false
+                    postviewChunkGate?.await()
+                }
                 if (code == 0x9210 && !rejected) mode = params[1]
                 val data: ByteArray? = when (code) {
                     0x1001 -> {
@@ -123,7 +159,11 @@ class SonyWifiSessionTest : WifiLoggingTest() {
                             listOf(0x1001, 0x1002, 0x1003, 0x9201, 0x9202, 0x9207, 0x9209, 0x923a) +
                                     (if (vendorOpen) listOf(0x9210) else emptyList()) +
                                     (if (contentCatalog) listOf(0x923c, 0x923d) else emptyList()) +
-                                    (if (drainCapable) listOf(0x1008, 0x101b) else emptyList()) +
+                                    (if (drainCapable) listOf(
+                                        0x9205,
+                                        0x1008,
+                                        0x101b
+                                    ) else emptyList()) +
                                     (if (initialTransfer || mode == 1L) listOf(
                                         0x1004, 0x1007, 0x9211, 0x9212,
                                         if (mtpMetadata) 0x9805 else 0x1008
@@ -232,7 +272,10 @@ class SonyWifiSessionTest : WifiLoggingTest() {
             return Peer(channels.size / 2 + 1, channels.size % 2 == 1).also { channels += it }
         }
 
-        suspend fun open(scope: CoroutineScope): WifiRemoteConnection = openSonyWifiSession(
+        suspend fun open(
+            scope: CoroutineScope,
+            manageDestination: Boolean = false,
+        ): WifiRemoteConnection = openSonyWifiSession(
             this, scope, "192.168.1.1", {
                 previewOpened++
                 object : SonyLiveViewByteStream {
@@ -253,9 +296,28 @@ class SonyWifiSessionTest : WifiLoggingTest() {
 
                     override suspend fun abort() {}
                 }
-            }, { null }, { null }, releaseNetwork = { releaseCount++ })
+            }, { null }, { null }, releaseNetwork = { releaseCount++ },
+            manageDestination = manageDestination
+        )
 
         fun openModes() = operations.filter { it.second == 0x9210 }.map { it.third }
+        fun destinationWriteValues() = destinationWrites.map { write ->
+            write.third.indices.fold(0L) { value, index ->
+                value or ((write.third[index].toLong() and 255) shl (8 * index))
+            }
+        }
+
+        fun useDrainStates(vararg states: Pair<Long, Long>) {
+            drainStates.clear()
+            drainStates += states
+            drainStateIndex = 0
+        }
+    }
+
+    private fun managedCamera(destination: Long = 0x11L) = Camera().apply {
+        version = "4.00"
+        drainCapable = true
+        saveDestination = destination
     }
 
     @Test
@@ -676,6 +738,170 @@ class SonyWifiSessionTest : WifiLoggingTest() {
             assertTrue(camera.operations.none { it.second == 0x1008 || it.second == 0x101b })
         } finally {
             connection.close()
+        }
+    }
+
+    @Test
+    fun managedDestinationStartsCameraOnlyAndRestoresOnOrderlyDisconnect() = runTest {
+        val camera = managedCamera()
+        val connection = camera.open(backgroundScope, manageDestination = true)
+        try {
+            assertEquals(listOf(0x10L), camera.destinationWriteValues())
+            assertEquals(0x10L, camera.saveDestination)
+            assertEquals(WifiCaptureStatus.Captured, connection.capture())
+            assertTrue(camera.operations.none { it.second == 0x1008 || it.second == 0x101b })
+            connection.prepareToDisconnect()
+            assertEquals(listOf(0x10L, 0x11L), camera.destinationWriteValues())
+            assertEquals(0x11L, camera.saveDestination)
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun nonDrainingCaptureAlsoInvokesConfirmationCallback() = runTest {
+        val camera = managedCamera(0x10L)
+        val connection = camera.open(backgroundScope, manageDestination = true)
+        try {
+            var confirmations = 0
+            assertEquals(
+                WifiCaptureStatus.Captured,
+                connection.captureWithConfirmation(onConfirmed = { confirmations++ }),
+            )
+            assertEquals(1, confirmations)
+            assertTrue(camera.operations.none { it.second == 0x1008 || it.second == 0x101b })
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun managedDestinationIsRefreshedBeforeEveryCapture() = runTest {
+        val camera = managedCamera(0x10L)
+        val connection = camera.open(backgroundScope, manageDestination = true)
+        try {
+            assertEquals(WifiCaptureStatus.Captured, connection.capture())
+            assertTrue(camera.operations.none { it.second == 0x1008 || it.second == 0x101b })
+
+            camera.saveDestination = 0x11L
+            camera.useDrainStates(
+                0L to 0x11L,
+                0L to 0x11L,
+                0x8001L to 0x11L,
+                0L to 0x11L,
+            )
+            assertEquals(WifiCaptureStatus.Captured, connection.capture())
+            assertEquals(1, camera.operations.count { it.second == 0x1008 })
+            assertEquals(1, camera.operations.count { it.second == 0x101b })
+
+            camera.saveDestination = 0x10L
+            camera.useDrainStates()
+            assertEquals(WifiCaptureStatus.Captured, connection.capture())
+            assertEquals(1, camera.operations.count { it.second == 0x1008 })
+            assertEquals(1, camera.operations.count { it.second == 0x101b })
+            assertEquals(3, camera.controlValues.count { it.second == 0xd2c2 && it.third == 2 })
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun managedDestinationDoesNotRestoreObservedUserChoice() = runTest {
+        val camera = managedCamera()
+        val connection = camera.open(backgroundScope, manageDestination = true)
+        try {
+            camera.saveDestination = 0x01L
+            camera.useDrainStates(
+                0L to 0x01L,
+                0L to 0x01L,
+                0x8001L to 0x01L,
+                0L to 0x01L,
+            )
+            assertEquals(WifiCaptureStatus.Captured, connection.capture())
+            connection.prepareToDisconnect()
+            assertEquals(listOf(0x10L), camera.destinationWriteValues())
+            assertEquals(0x01L, camera.saveDestination)
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun managedDestinationSurvivesPhotoBrowserModeSwitches() = runTest {
+        for (disconnectFromBrowser in listOf(false, true)) {
+            val camera = managedCamera().apply { version = "3.00" }
+            val connection = camera.open(backgroundScope, manageDestination = true)
+            try {
+                connection.openPhotoBrowser()
+                if (!disconnectFromBrowser) connection.closePhotoBrowser()
+                val modesBeforePrepare = camera.openModes().size
+                connection.prepareToDisconnect()
+                assertEquals(
+                    modesBeforePrepare + if (disconnectFromBrowser) 1 else 0,
+                    camera.openModes().size,
+                )
+                assertEquals(listOf(1L, 0L), camera.openModes().last())
+                assertEquals(listOf(0x10L, 0x11L), camera.destinationWriteValues())
+                assertEquals(0x11L, camera.saveDestination)
+            } finally {
+                connection.close()
+            }
+        }
+    }
+
+    @Test
+    fun managedBrowserDisconnectDoesNotReopenWhenNoRestoreIsNeeded() = runTest {
+        val camera = managedCamera(0x10L).apply { version = "3.00" }
+        val connection = camera.open(backgroundScope, manageDestination = true)
+        try {
+            connection.openPhotoBrowser()
+            val modesBeforePrepare = camera.openModes().size
+            connection.prepareToDisconnect()
+            assertEquals(modesBeforePrepare, camera.openModes().size)
+            assertTrue(camera.destinationWrites.isEmpty())
+            assertEquals(0x10L, camera.saveDestination)
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun managedDrainConfirmsEarlyAndPreservesFinalResult() = runTest {
+        for (rejectChunk in listOf(false, true)) {
+            val camera = managedCamera()
+            val connection = camera.open(backgroundScope, manageDestination = true)
+            val gate = CompletableDeferred<Unit>()
+            camera.postviewChunkGate = gate
+            try {
+                camera.saveDestination = 0x01L
+                camera.useDrainStates(
+                    0L to 0x01L,
+                    0L to 0x01L,
+                    0x8001L to 0x01L,
+                    0L to 0x01L,
+                )
+                camera.rejectPostviewChunk = rejectChunk
+                camera.blockNextPostviewChunk = true
+                var confirmations = 0
+                val result = async {
+                    connection.captureWithConfirmation(onConfirmed = { confirmations++ })
+                }
+                runCurrent()
+                advanceTimeBy(500)
+                runCurrent()
+                assertEquals(1, confirmations)
+                assertTrue(!result.isCompleted, "Capture must remain busy during the chunk read")
+                assertEquals(1, camera.controlValues.count { it.second == 0xd2c2 && it.third == 2 })
+                gate.complete(Unit)
+                assertEquals(
+                    if (rejectChunk) WifiCaptureStatus.Uncertain else WifiCaptureStatus.Captured,
+                    result.await(),
+                )
+                assertEquals(1, camera.controlValues.count { it.second == 0xd2c2 && it.third == 2 })
+            } finally {
+                gate.complete(Unit)
+                connection.close()
+            }
         }
     }
 }

@@ -3,6 +3,7 @@ package com.sasch.cameragps.sharednew.remote.wifi
 import com.sasch.cameragps.sharednew.remote.BulbExposure
 import com.sasch.cameragps.sharednew.remote.BulbPhase
 import com.sasch.cameragps.sharednew.remote.BulbTimerState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -385,6 +386,41 @@ class SonyPtpShutterTest : WifiLoggingTest() {
             },
         )
         queue.close()
+    }
+
+    @Test
+    fun confirmationIsEarlyWhileCaptureStaysBusyUntilDrainFinishes() = runTest {
+        for (drainAccepted in listOf(true, false)) {
+            val transport = Transport()
+            val eventConnection = TestEventConnection()
+            val monitor = PtpIpEventMonitor(eventConnection, backgroundScope)
+            val queue = PtpIpCommandQueue(transport, backgroundScope)
+            val shutter = SonyPtpShutter(queue, ready(), monitor, halfPressHoldMs = 0)
+            (1..4).forEach(transport::response)
+            val drain = CompletableDeferred<Boolean>()
+            var confirmations = 0
+            val result = async {
+                shutter.captureStill(
+                    afterExposure = { drain.await() },
+                    onConfirmed = { confirmations++ },
+                )
+            }
+            runCurrent()
+            eventConnection.captured()
+            runCurrent()
+            assertEquals(1, confirmations)
+            assertTrue(!result.isCompleted, "Drain must still own the capture operation")
+            assertEquals(SonyPtpCaptureResult.Busy, shutter.captureStill())
+            drain.complete(drainAccepted)
+            assertEquals(
+                if (drainAccepted) SonyPtpCaptureResult.CaptureEventObserved
+                else SonyPtpCaptureResult.Uncertain,
+                result.await(),
+            )
+            assertEquals(1, confirmations)
+            queue.close()
+            monitor.close()
+        }
     }
 
     @Test

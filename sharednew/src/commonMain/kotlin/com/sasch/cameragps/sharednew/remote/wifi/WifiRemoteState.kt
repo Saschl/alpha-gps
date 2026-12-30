@@ -33,9 +33,9 @@ enum class WifiRemoteFailure {
 }
 
 enum class WifiCaptureStatus {
-    Idle, Focusing, Shooting, Captured, FocusUnconfirmed, Uncertain, Rejected;
+    Idle, Focusing, Shooting, Draining, Captured, FocusUnconfirmed, Uncertain, Rejected;
 
-    val active: Boolean get() = this == Focusing || this == Shooting
+    val active: Boolean get() = this == Focusing || this == Shooting || this == Draining
 }
 enum class WifiPreviewStatus { Waiting, Streaming, Paused, Failed }
 enum class WifiShutdownStatus { NotRequested, Requested, Unavailable, Unconfirmed }

@@ -39,10 +39,11 @@ internal suspend fun openSonyWifiSession(
     decodePreview: (ByteArray) -> ImageBitmap?,
     networkLost: Flow<Unit> = emptyFlow(),
     releaseNetwork: () -> Unit = {},
+    manageDestination: Boolean = true,
 ): WifiRemoteConnection {
     val connection = SonyWifiConnection(
         connections, scope, host, http, imageStore,
-        decodeThumbnail, decodePreview, networkLost, releaseNetwork
+        decodeThumbnail, decodePreview, networkLost, releaseNetwork, manageDestination
     )
     try {
         connection.open()
@@ -64,6 +65,7 @@ private class SonyWifiConnection(
     private val decodePreview: (ByteArray) -> ImageBitmap?,
     networkLost: Flow<Unit>,
     private val releaseNetwork: () -> Unit,
+    private val manageDestination: Boolean,
 ) : WifiRemoteConnection {
     private val log = logging("SonyWifiSession")
 
@@ -71,6 +73,7 @@ private class SonyWifiConnection(
     private val protocolScope = CoroutineScope(scope.coroutineContext + SupervisorJob())
     private val clientGuid = Random.nextBytes(16)
     private val disconnected = MutableStateFlow(false)
+    private val destinationState = SonyCaptureDestinationState()
     private var current: Session? = null
     private var lossMonitor: Job? = null
     private var separateTransfer = false
@@ -89,7 +92,12 @@ private class SonyWifiConnection(
             decodePreview,
             store
         )
-        val postview = SonyPostViewDrain(ptp.commands, ready)
+        val postview = SonyPostViewDrain(
+            ptp.commands,
+            ready,
+            destinationState = destinationState,
+            manageDestination = manageDestination,
+        )
         val shutter = SonyPtpShutter(ptp.commands, ready, ptp.events)
         val selfTimer = SonySelfTimer(ptp.commands, ready)
         val preview = SonyLiveViewStream(ptp.commands, ready, ptp.events, http, postview = postview)
@@ -111,6 +119,7 @@ private class SonyWifiConnection(
     suspend fun open() {
         replaceSession(SonySessionPurpose.RemoteShooting)
         val session = checkNotNull(current)
+        session.postview.initializeDestination()
         name = session.ptp.camera.cameraName
         separateTransfer = session.ready.supportsSeparateTransferSession
     }
@@ -153,8 +162,18 @@ private class SonyWifiConnection(
         }
     }
 
+    // Browser exit, the 45-second mode replacement, control cleanup and restore are each bounded.
+    override val prepareToDisconnectTimeoutMs: Long = 90_000L
+
     override suspend fun prepareToDisconnect() {
         current?.transfer?.closeBrowser()
+        if (separateTransfer && current?.postview?.destinationRestoreNeeded == true &&
+            current?.ready?.purpose != SonySessionPurpose.RemoteShooting
+        ) {
+            // Restoration must use the shooting property session and happen before Wi-Fi shutdown.
+            replaceSession(SonySessionPurpose.RemoteShooting)
+        }
+        current?.postview?.restoreDestination()
     }
 
     override val images = flow {
@@ -169,7 +188,17 @@ private class SonyWifiConnection(
     override suspend fun captureBulb(exposure: BulbExposure): WifiCaptureStatus =
         captureWithBulb(exposure)
 
+    override suspend fun captureBulbWithConfirmation(
+        exposure: BulbExposure,
+        onConfirmed: () -> Unit,
+    ) = captureWithBulb(exposure, onConfirmed = onConfirmed)
+
     override suspend fun capture(onFocusing: (Boolean) -> Unit) = captureWithBulb(null, onFocusing)
+
+    override suspend fun captureWithConfirmation(
+        onFocusing: (Boolean) -> Unit,
+        onConfirmed: () -> Unit,
+    ) = captureWithBulb(null, onFocusing, onConfirmed)
 
     override suspend fun readSelfTimer() = current?.selfTimer?.read()
     override suspend fun setSelfTimer(seconds: Int) =
@@ -177,12 +206,13 @@ private class SonyWifiConnection(
 
     private suspend fun captureWithBulb(
         exposure: BulbExposure?,
-        onFocusing: (Boolean) -> Unit = {}
+        onFocusing: (Boolean) -> Unit = {},
+        onConfirmed: () -> Unit = {},
     ): WifiCaptureStatus {
         if (!canCapture) return WifiCaptureStatus.Rejected
         val captureStarted = TimeSource.Monotonic.markNow()
         val session = checkNotNull(current)
-        val lease = session.postview.acquire()
+        val lease = session.postview.acquire(refreshDestination = manageDestination)
         log.d {
             "Wi-Fi capture postview mode=${lease.mode} " +
                     "destination=${lease.destination?.toString(16)}"
@@ -195,7 +225,7 @@ private class SonyWifiConnection(
             return WifiCaptureStatus.Rejected
         }
         if (!lease.draining) {
-            val result = captureWithShutter(session, exposure, onFocusing)
+            val result = captureWithShutter(session, exposure, onFocusing, onConfirmed)
             val status = result.toWifiStatus()
             log.d {
                 "Wi-Fi capture completed mode=${lease.mode} result=$result status=$status " +
@@ -219,7 +249,7 @@ private class SonyWifiConnection(
                 }
             }
             var postDrain: SonyPostViewDrainResult? = null
-            val result = captureWithShutter(session, exposure, onFocusing) {
+            val result = captureWithShutter(session, exposure, onFocusing, onConfirmed) {
                 val drained = lease.drainAfterCapture()
                 postDrain = drained
                 // A failed drain makes the camera state uncertain now; do not wait for an event
@@ -262,12 +292,14 @@ private class SonyWifiConnection(
         session: Session,
         exposure: BulbExposure?,
         onFocusing: (Boolean) -> Unit,
+        onConfirmed: () -> Unit = {},
         afterExposure: (suspend () -> Boolean)? = null,
     ) = session.shutter.captureStill(
-        exposure,
-        session.selfTimer.selectedSeconds,
-        afterExposure,
-        onFocusing,
+        bulb = exposure,
+        cameraDelaySeconds = session.selfTimer.selectedSeconds,
+        afterExposure = afterExposure,
+        onConfirmed = onConfirmed,
+        onFocusing = onFocusing,
     )
 
     private fun SonyPtpCaptureResult.toWifiStatus() = when (this) {

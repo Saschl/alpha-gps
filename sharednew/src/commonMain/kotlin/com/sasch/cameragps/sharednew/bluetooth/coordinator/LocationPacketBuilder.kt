@@ -1,6 +1,7 @@
 package com.sasch.cameragps.sharednew.bluetooth.coordinator
 
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
 import kotlin.math.abs
 import kotlin.time.Clock
@@ -36,8 +37,8 @@ object LocationPacketBuilder {
         val dateBytes = byteArrayOf(
             (utc.year.toShort().toInt() shr 8).toByte(),
             utc.year.toShort().toByte(),
-            utc.monthNumber.toByte(),
-            utc.dayOfMonth.toByte(),
+            utc.month.number.toByte(),
+            utc.day.toByte(),
             utc.hour.toByte(),
             utc.minute.toByte(),
             utc.second.toByte(),
@@ -92,8 +93,8 @@ object LocationPacketBuilder {
             this[2] = 0
             this[3] = yearBytes[0]
             this[4] = yearBytes[1]
-            this[5] = local.monthNumber.toByte()
-            this[6] = local.dayOfMonth.toByte()
+            this[5] = local.month.number.toByte()
+            this[6] = local.day.toByte()
             this[7] = local.hour.toByte()
             this[8] = local.minute.toByte()
             this[9] = local.second.toByte()

@@ -37,6 +37,8 @@ import cameragps.sharednew.generated.resources.fullscreen_24px
 import cameragps.sharednew.generated.resources.fullscreen_exit_24px
 import cameragps.sharednew.generated.resources.wifi_remote_capture
 import cameragps.sharednew.generated.resources.wifi_remote_captured
+import cameragps.sharednew.generated.resources.wifi_remote_draining
+import cameragps.sharednew.generated.resources.wifi_remote_draining_short
 import cameragps.sharednew.generated.resources.wifi_remote_fullscreen
 import cameragps.sharednew.generated.resources.wifi_remote_hold_hint
 import cameragps.sharednew.generated.resources.wifi_remote_minimize
@@ -108,6 +110,7 @@ internal fun WifiFullScreenPreview(
             val captureLabel = stringResource(
                 if (bulb.canStop) Res.string.bulb_stop
                 else if (state.capture == WifiCaptureStatus.Focusing) Res.string.capture_focusing
+                else if (state.capture == WifiCaptureStatus.Draining) Res.string.wifi_remote_draining_short
                 else if (shooting) Res.string.wifi_remote_shooting else Res.string.wifi_remote_capture
             )
             Column(
@@ -135,6 +138,7 @@ internal fun WifiFullScreenPreview(
                 WifiCaptureStatus.Focusing -> Res.string.capture_focusing
                 WifiCaptureStatus.FocusUnconfirmed -> Res.string.capture_focus_unconfirmed
                 WifiCaptureStatus.Captured -> Res.string.wifi_remote_captured
+                WifiCaptureStatus.Draining -> Res.string.wifi_remote_draining
                 WifiCaptureStatus.Uncertain -> Res.string.wifi_remote_uncertain
                 WifiCaptureStatus.Rejected -> Res.string.wifi_remote_rejected
                 else -> null

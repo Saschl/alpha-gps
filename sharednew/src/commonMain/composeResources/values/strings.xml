@@ -390,6 +390,8 @@
     <string name="wifi_remote_connected">Connected to %1$s</string>
     <string name="wifi_remote_capture">Take photo</string>
     <string name="wifi_remote_shooting">Taking photo…</string>
+    <string name="wifi_remote_draining">Camera confirmed capture; finishing transfer…</string>
+    <string name="wifi_remote_draining_short">Finishing transfer…</string>
     <string name="wifi_remote_captured">Camera confirmed capture.</string>
     <string name="wifi_remote_uncertain">Capture could not be confirmed. Check the camera before taking another photo.</string>
     <string name="wifi_remote_rejected">The camera refused the shutter request. Check its shooting mode and card.</string>

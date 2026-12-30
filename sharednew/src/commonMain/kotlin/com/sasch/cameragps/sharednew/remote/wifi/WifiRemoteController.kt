@@ -46,6 +46,10 @@ internal interface WifiRemoteConnection {
     val canCapture: Boolean
     val canCaptureBulb: Boolean get() = false
     suspend fun captureBulb(exposure: BulbExposure): WifiCaptureStatus = WifiCaptureStatus.Rejected
+    suspend fun captureBulbWithConfirmation(
+        exposure: BulbExposure,
+        onConfirmed: () -> Unit = {},
+    ): WifiCaptureStatus = captureBulb(exposure)
     val canTransferImages: Boolean get() = false
     val canConvertHeif: Boolean get() = false
     val photoHandlesSurviveModeSwitch: Boolean get() = true
@@ -62,11 +66,16 @@ internal interface WifiRemoteConnection {
 
     suspend fun closePhotoBrowser() {}
 
-    /** End transfer mode without reopening a shooting session during teardown. */
+    /** End transfer mode and restore camera state before Wi-Fi shutdown. */
+    val prepareToDisconnectTimeoutMs: Long get() = 5_000
     suspend fun prepareToDisconnect() = closePhotoBrowser()
     val images: Flow<ImageBitmap>
     val lost: Flow<Unit>
     suspend fun capture(onFocusing: (Boolean) -> Unit = {}): WifiCaptureStatus
+    suspend fun captureWithConfirmation(
+        onFocusing: (Boolean) -> Unit = {},
+        onConfirmed: () -> Unit = {},
+    ): WifiCaptureStatus = capture(onFocusing)
 
     /** Delays this camera runs by itself plus the one it uses now; null when it cannot say. */
     suspend fun readSelfTimer(): WifiSelfTimerCapability? = null
@@ -703,12 +712,22 @@ class WifiRemoteController internal constructor(
                         val result = if (countdownCancelled) {
                             WifiCaptureStatus.Idle
                         } else try {
-                            if (exposure != null) opened.captureBulb(exposure)
-                            else opened.capture { focusing ->
-                                updateReady(id) {
-                                    it.copy(capture = if (focusing) WifiCaptureStatus.Focusing else WifiCaptureStatus.Shooting)
-                                }
-                            }
+                            if (exposure != null) opened.captureBulbWithConfirmation(
+                                exposure,
+                                onConfirmed = {
+                                    updateReady(id) { it.copy(capture = WifiCaptureStatus.Draining) }
+                                },
+                            )
+                            else opened.captureWithConfirmation(
+                                onFocusing = { focusing ->
+                                    updateReady(id) {
+                                        it.copy(capture = if (focusing) WifiCaptureStatus.Focusing else WifiCaptureStatus.Shooting)
+                                    }
+                                },
+                                onConfirmed = {
+                                    updateReady(id) { it.copy(capture = WifiCaptureStatus.Draining) }
+                                },
+                            )
                         } catch (cancelled: CancellationException) {
                             exposure?.phase(BulbPhase.Uncertain)
                             throw cancelled
@@ -763,7 +782,9 @@ class WifiRemoteController internal constructor(
                 try {
                     if (failure == null) {
                         try {
-                            withTimeoutOrNull(5.seconds) { connection?.prepareToDisconnect() }
+                            withTimeoutOrNull(connection?.prepareToDisconnectTimeoutMs ?: 5_000) {
+                                connection?.prepareToDisconnect()
+                            }
                         } catch (_: Exception) { /* Socket closure also ends transfer mode. */
                         }
                     }

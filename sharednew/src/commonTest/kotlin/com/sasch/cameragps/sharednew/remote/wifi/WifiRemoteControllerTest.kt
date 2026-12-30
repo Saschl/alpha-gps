@@ -153,6 +153,13 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
             cleanup += "browse-close"
             browsing = false
         }
+        var prepareTimeoutMs = 5_000L
+        override val prepareToDisconnectTimeoutMs: Long get() = prepareTimeoutMs
+        var prepareGate: CompletableDeferred<Unit>? = null
+        override suspend fun prepareToDisconnect() {
+            prepareGate?.await()
+            closePhotoBrowser()
+        }
         val cleanup = mutableListOf<String>()
         val losses = Channel<Unit>(Channel.CONFLATED)
         var result = CompletableDeferred<WifiCaptureStatus>()
@@ -174,6 +181,21 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
             captures++
             if (reportFocusing) onFocusing(true)
             return try { result.await() } finally { cleanup += "capture" }
+        }
+        var reportConfirmation = false
+        override suspend fun captureWithConfirmation(
+            onFocusing: (Boolean) -> Unit,
+            onConfirmed: () -> Unit,
+        ): WifiCaptureStatus {
+            if (!reportConfirmation) return capture(onFocusing)
+            captures++
+            if (reportFocusing) onFocusing(true)
+            onConfirmed()
+            return try {
+                result.await()
+            } finally {
+                cleanup += "capture"
+            }
         }
         var selfTimerCapability: WifiSelfTimerCapability? = null
         var selfTimerReads = 0
@@ -1308,6 +1330,49 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
         )
         assertEquals(1, connection.captures)
         controller.closeAndJoin()
+    }
+
+    @Test
+    fun drainingConfirmationBlocksAnotherShutterAndPreservesFinalFailure() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection().apply { reportConfirmation = true }
+        val controller =
+            WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        runCurrent()
+        assertTrue(controller.capture("camera"))
+        runCurrent()
+        assertEquals(WifiCaptureStatus.Draining, registry.get("camera")!!.wifiRemote.capture)
+        assertTrue(registry.get("camera")!!.wifiRemote.capture.active)
+        assertFalse(controller.capture("camera"))
+        assertEquals(1, connection.captures)
+        connection.result.complete(WifiCaptureStatus.Uncertain)
+        runCurrent()
+        assertEquals(WifiCaptureStatus.Uncertain, registry.get("camera")!!.wifiRemote.capture)
+        assertFalse(registry.get("camera")!!.wifiRemote.capture.active)
+        controller.closeAndJoin()
+    }
+
+    @Test
+    fun connectionPrepareTimeoutIsHonoredDuringDisconnect() = runTest {
+        val registry = CameraSessionRegistry()
+        val gate = CompletableDeferred<Unit>()
+        val connection = Connection().apply {
+            prepareTimeoutMs = 10_000L
+            prepareGate = gate
+        }
+        val controller =
+            WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        controller.connect("camera", "127.0.0.1")
+        runCurrent()
+        val closing = async { controller.closeAndJoin() }
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertTrue(!closing.isCompleted, "The connection's longer prepare budget must be used")
+        gate.complete(Unit)
+        closing.await()
+        assertTrue(connection.cleanup.contains("connection"))
     }
 
     @Test

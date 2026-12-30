@@ -58,6 +58,19 @@ internal data class SonyPostViewDrainLimits(
     }
 }
 
+internal data class SonyCaptureDestination(
+    val value: Long,
+    val valueBytes: Int,
+    val options: List<Long>,
+)
+
+/** Shared across PTP mode switches so replacing a session cannot forget the user's original choice. */
+internal class SonyCaptureDestinationState {
+    var original: SonyCaptureDestination? = null
+    var initialized = false
+    var userChanged = false
+}
+
 /** A main-confined lease shared by live view and capture. Only Drain leases own a reference. */
 internal class SonyPostViewLease internal constructor(
     private val owner: SonyPostViewDrain?,
@@ -85,13 +98,16 @@ internal class SonyPostViewLease internal constructor(
 
 /**
  * Drains Sony's fixed postview object without saving it or issuing a free-handle command.
- * Call from the owning Main.immediate scope. Changing save destination requires reconnecting.
+ * Call from the owning Main.immediate scope. Destination management is explicit so diagnostic
+ * users of this class retain their original read-only behavior.
  */
 internal class SonyPostViewDrain(
     private val commands: PtpIpCommandQueue,
     private val capabilities: SonyPtpInitializationResult.Ready,
     private val limits: SonyPostViewDrainLimits = SonyPostViewDrainLimits(),
     private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val destinationState: SonyCaptureDestinationState = SonyCaptureDestinationState(),
+    private val manageDestination: Boolean = false,
 ) {
     private val log = logging()
     private val leaseMutex = Mutex()
@@ -114,7 +130,205 @@ internal class SonyPostViewDrain(
                 capabilities.deviceInfo.supports(SonyPtpOperation.SDIO_CONTROL_DEVICE) &&
                 capabilities.extendedInfo.supportsControl(POSTVIEW_ENABLE)
 
-    suspend fun acquire(): SonyPostViewLease = leaseMutex.withLock { acquireLocked() }
+    private val destinationReadSupported =
+        capabilities.purpose == SonySessionPurpose.RemoteShooting &&
+                capabilities.deviceInfo.supports(GET_PROPERTIES) &&
+                capabilities.extendedInfo.supportsProperty(SAVE_DESTINATION)
+
+    private val destinationWriteSupported =
+        destinationReadSupported && capabilities.deviceInfo.supports(SET_DESTINATION)
+
+    /** Force Camera Only once per Wi-Fi connection, retaining the original value for teardown. */
+    suspend fun initializeDestination() = leaseMutex.withLock {
+        if (!manageDestination || destinationState.initialized) return@withLock
+        if (!destinationReadSupported) {
+            destinationFailure(
+                WifiRemoteFailure.CameraRefused,
+                "camera does not advertise Still Image Save Destination reads",
+            )
+        }
+        val initial = readState(DESTINATION_TIMEOUT_MS, requireShootingInfo = false)
+            ?: destinationFailure(
+                WifiRemoteFailure.ProtocolError,
+                "initial destination read failed"
+            )
+        val original = initial.destinationSnapshot
+        destinationState.original = original
+        if (original.value == CAMERA_ONLY) {
+            destinationInitialized(original)
+            return@withLock
+        }
+        if (!destinationWriteSupported) {
+            destinationFailure(
+                WifiRemoteFailure.CameraRefused,
+                "camera does not advertise Still Image Save Destination writes",
+            )
+        }
+        if (original.valueBytes !in 1..8 ||
+            (original.options.isNotEmpty() && CAMERA_ONLY !in original.options)
+        ) {
+            destinationFailure(
+                WifiRemoteFailure.CameraRefused,
+                "camera does not offer a writable Camera Only destination " +
+                        "width=${original.valueBytes} options=${original.options.size}",
+            )
+        }
+
+        val writeResult = try {
+            writeDestination(CAMERA_ONLY, original)
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) { rollbackDestination(original) }
+            throw cancelled
+        } catch (failure: Exception) {
+            withContext(NonCancellable) { rollbackDestination(original) }
+            destinationFailure(
+                WifiRemoteFailure.ProtocolError,
+                "destination write failed: $failure"
+            )
+        }
+        // Temporary compatibility policy: the A6700 can acknowledge the write while an immediate
+        // property read still returns the old value. Trust the operation response for now.
+        if (!accepted(writeResult)) {
+            withContext(NonCancellable) { rollbackDestination(original) }
+            destinationFailure(
+                if (writeResult is PtpIpTransactionResult.Response &&
+                    writeResult.response.code != 0x2001
+                ) WifiRemoteFailure.CameraRefused else WifiRemoteFailure.ProtocolError,
+                "Camera Only write failed write=${writeResult.diagnosticSummary()}",
+            )
+        }
+        destinationInitialized(original)
+    }
+
+    /** Whether teardown may need a shooting session to check/restore the original destination. */
+    internal val destinationRestoreNeeded: Boolean
+        get() = manageDestination && destinationState.initialized && !destinationState.userChanged &&
+                destinationState.original?.let { it.value != CAMERA_ONLY } == true
+
+    /** Best-effort restoration on orderly teardown; a newer observed camera choice always wins. */
+    suspend fun restoreDestination() {
+        if (!manageDestination || !destinationReadSupported) return
+        withContext(NonCancellable) {
+            leaseMutex.withLock {
+                val original = destinationState.original
+                if (!destinationState.initialized || original == null) return@withLock
+                if (destinationState.userChanged) {
+                    log.d { "Wi-Fi destination restore skipped; camera setting changed during session" }
+                    return@withLock
+                }
+                val current = readState(DESTINATION_TIMEOUT_MS, requireShootingInfo = false)
+                if (current == null) {
+                    log.w { "Wi-Fi destination restore skipped; current value could not be read" }
+                    return@withLock
+                }
+                if (current.destination != CAMERA_ONLY) {
+                    destinationState.userChanged = true
+                    log.d {
+                        "Wi-Fi destination restore skipped; camera now uses " +
+                                "0x${current.destination.toString(16)}"
+                    }
+                    return@withLock
+                }
+                if (original.value == CAMERA_ONLY) {
+                    destinationState.initialized = false
+                    return@withLock
+                }
+                if (original.valueBytes !in 1..8 ||
+                    (original.options.isNotEmpty() && original.value !in original.options)
+                ) {
+                    destinationState.initialized = false
+                    log.w { "Wi-Fi destination restore skipped; original value is not writable" }
+                    return@withLock
+                }
+                val write = writeDestination(original.value, original, mandatory = true)
+                destinationState.initialized = false
+                if (accepted(write)) {
+                    destination = original.value
+                    policy = if (capabilitiesSupported) policyFor(original.value)
+                    else SonyPostViewLeaseMode.Unsupported
+                    log.d { "Wi-Fi destination restore accepted for 0x${original.value.toString(16)}" }
+                } else {
+                    log.w {
+                        "Wi-Fi destination restore unconfirmed write=${write.diagnosticSummary()}"
+                    }
+                }
+            }
+        }
+    }
+
+    private fun destinationInitialized(original: SonyCaptureDestination) {
+        destinationState.initialized = true
+        destinationState.userChanged = false
+        destination = CAMERA_ONLY
+        policy = if (capabilitiesSupported) SonyPostViewLeaseMode.CameraOnly
+        else SonyPostViewLeaseMode.Unsupported
+        log.d {
+            "Wi-Fi destination initialized original=0x${original.value.toString(16)} " +
+                    "requested=0x${CAMERA_ONLY.toString(16)} width=${original.valueBytes}"
+        }
+    }
+
+    private suspend fun rollbackDestination(original: SonyCaptureDestination) {
+        try {
+            val current = readState(DESTINATION_TIMEOUT_MS, requireShootingInfo = false)
+            when (current?.destination) {
+                original.value -> return
+                CAMERA_ONLY -> Unit // Only the app-forced value is safe to roll back.
+                else -> {
+                    log.w {
+                        "Wi-Fi destination rollback skipped; current value is unknown or changed: " +
+                                current?.destination?.toString(16)
+                    }
+                    return
+                }
+            }
+            val write = writeDestination(original.value, original, mandatory = true)
+            if (!accepted(write)) {
+                log.w { "Wi-Fi destination rollback unconfirmed write=${write.diagnosticSummary()}" }
+            } else {
+                log.d { "Wi-Fi destination rollback accepted for 0x${original.value.toString(16)}" }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            log.w { "Wi-Fi destination rollback failed: $failure" }
+        }
+    }
+
+    private fun destinationFailure(failure: WifiRemoteFailure, detail: String): Nothing {
+        log.w { "Wi-Fi destination initialization rejected: $detail" }
+        throw WifiRemoteConnectException(failure)
+    }
+
+    // Managed leases refresh for policy selection, not to verify or roll back an accepted write.
+    suspend fun acquire(refreshDestination: Boolean = manageDestination): SonyPostViewLease =
+        leaseMutex.withLock {
+            if (manageDestination && refreshDestination && !closed) {
+                val state = readState(requireShootingInfo = capabilitiesSupported)
+                    ?: return@withLock failed(SonyPostViewDrainFailure.PropertyRead)
+                observeDestinationLocked(state.destination)
+                log.d {
+                    "Wi-Fi postview destination refresh=0x${state.destination.toString(16)} " +
+                            "raw=0x${state.raw.toString(16)} count=${state.count} ready=${state.ready}"
+                }
+            }
+            acquireLocked()
+        }
+
+    /** Called with [leaseMutex] held. */
+    private fun observeDestinationLocked(value: Long) {
+        destination = value
+        policy = if (capabilitiesSupported) policyFor(value) else SonyPostViewLeaseMode.Unsupported
+        if (manageDestination && destinationState.initialized && value != CAMERA_ONLY) {
+            destinationState.userChanged = true
+        }
+    }
+
+    private fun policyFor(value: Long) = when (value) {
+        HOST_ONLY, HOST_AND_CAMERA -> SonyPostViewLeaseMode.Drain
+        CAMERA_ONLY -> SonyPostViewLeaseMode.CameraOnly
+        else -> SonyPostViewLeaseMode.Failed
+    }
 
     /** Called with [leaseMutex] held, including across property/control suspension. */
     private suspend fun acquireLocked(): SonyPostViewLease {
@@ -125,15 +339,7 @@ internal class SonyPostViewDrain(
             } else {
                 val state = readState()
                     ?: return failed(SonyPostViewDrainFailure.PropertyRead)
-                destination = state.destination
-                policy = when (state.destination) {
-                    // Diagnostic experiment: test whether host retrieval clears Destination Only
-                    // captures. The object may be the sole copy, so this is not a safe long-term policy.
-                    HOST_ONLY -> SonyPostViewLeaseMode.Drain
-                    CAMERA_ONLY -> SonyPostViewLeaseMode.CameraOnly
-                    HOST_AND_CAMERA -> SonyPostViewLeaseMode.Drain
-                    else -> return failed(SonyPostViewDrainFailure.PropertyRead)
-                }
+                observeDestinationLocked(state.destination)
                 log.d {
                     "Wi-Fi postview policy mode=$policy " +
                             "destination=0x${state.destination.toString(16)} " +
@@ -195,7 +401,7 @@ internal class SonyPostViewDrain(
         val unavailable = leaseMutex.withLock {
             when {
                 closed -> SonyPostViewDrainResult.Failed(SonyPostViewDrainFailure.Closed)
-                !lease.draining || lease.destination != destination ->
+                !lease.draining || (!manageDestination && lease.destination != destination) ->
                     SonyPostViewDrainResult.Failed(SonyPostViewDrainFailure.Unsupported)
 
                 else -> null
@@ -235,6 +441,13 @@ internal class SonyPostViewDrain(
             val state = readState()
                 ?: return SonyPostViewDrainResult.Failed(SonyPostViewDrainFailure.PropertyRead)
             if (state.destination != expectedDestination) {
+                if (manageDestination) {
+                    leaseMutex.withLock {
+                        observeDestinationLocked(state.destination)
+                        // Any observed change, including back to Camera Only, suppresses restore.
+                        destinationState.userChanged = true
+                    }
+                }
                 log.w {
                     "Wi-Fi postview destination changed " +
                             "expected=0x${expectedDestination.toString(16)} " +
@@ -244,7 +457,11 @@ internal class SonyPostViewDrain(
                                 )
                             }"
                 }
-                return SonyPostViewDrainResult.Failed(SonyPostViewDrainFailure.DestinationChanged)
+                // Host-only and host+camera both need the same discard drain. Camera Only means
+                // the user changed the policy underneath this lease, so its result is uncertain.
+                if (!manageDestination || state.destination == CAMERA_ONLY) {
+                    return SonyPostViewDrainResult.Failed(SonyPostViewDrainFailure.DestinationChanged)
+                }
             }
             if (state.raw != previousRaw) {
                 log.d {
@@ -368,10 +585,13 @@ internal class SonyPostViewDrain(
         }
     }
 
-    private suspend fun readState(): SonyPostViewState? {
+    private suspend fun readState(
+        timeoutMs: Long = limits.commandTimeoutMs,
+        requireShootingInfo: Boolean = true,
+    ): SonyPostViewState? {
         val params =
             if ((capabilities.vendorCodeVersion ?: 0) >= 310) listOf(0L, 1L) else listOf(0L)
-        val result = dataIn(GET_PROPERTIES, params, PROPERTY_BYTES)
+        val result = dataIn(GET_PROPERTIES, params, PROPERTY_BYTES, timeoutMs)
         if (result !is PtpIpTransactionResult.Response || result.response.code != 0x2001) {
             log.w { "Wi-Fi postview property read failed: ${result.diagnosticSummary()}" }
             return null
@@ -391,8 +611,11 @@ internal class SonyPostViewDrain(
             return null
         }
         val raw = properties[SHOOTING_FILE_INFO]?.takeIf { it.enabled }?.value
-        val saveDestination = properties[SAVE_DESTINATION]?.takeIf { it.enabled }?.value
-        if (raw !in 0L..0xffffL || saveDestination !in 0L..0xffffL) {
+        val destinationProperty = properties[SAVE_DESTINATION]?.takeIf { it.enabled }
+        val saveDestination = destinationProperty?.value
+        if ((requireShootingInfo && raw !in 0L..0xffffL) ||
+            saveDestination !in 0L..0xffffL
+        ) {
             log.w { "Wi-Fi postview invalid properties raw=$raw destination=$saveDestination" }
             return null
         }
@@ -400,7 +623,35 @@ internal class SonyPostViewDrain(
             log.w { "Wi-Fi postview unknown destination=$saveDestination raw=$raw" }
             return null
         }
-        return SonyPostViewState(raw!!, saveDestination!!)
+        return SonyPostViewState(
+            raw ?: 0L,
+            saveDestination!!,
+            SonyCaptureDestination(
+                saveDestination,
+                destinationProperty.valueBytes,
+                destinationProperty.options,
+            ),
+        )
+    }
+
+    private suspend fun writeDestination(
+        value: Long,
+        original: SonyCaptureDestination,
+        mandatory: Boolean = false,
+    ): PtpIpTransactionResult {
+        val payload = ByteArray(original.valueBytes) { (value ushr (8 * it)).toByte() }
+        val result = commands.executeDataOut(
+            SET_DESTINATION,
+            listOf(SAVE_DESTINATION.toLong()),
+            payload,
+            operationTimeoutMs = DESTINATION_TIMEOUT_MS,
+            mandatory = mandatory,
+        )
+        log.d {
+            "Wi-Fi destination write=0x${value.toString(16)} width=${original.valueBytes} " +
+                    "mandatory=$mandatory ${result.diagnosticSummary()}"
+        }
+        return result
     }
 
     /** The queue deadline includes waiting; a timed-out waiter is never retried automatically. */
@@ -408,10 +659,11 @@ internal class SonyPostViewDrain(
         code: Int,
         params: List<Long>,
         maxDataBytes: Int,
+        timeoutMs: Long = limits.commandTimeoutMs,
     ) = commands.executeDataIn(
         code,
         params,
-        operationTimeoutMs = limits.commandTimeoutMs,
+        operationTimeoutMs = timeoutMs,
         maxDataBytes = maxDataBytes,
     )
 
@@ -435,7 +687,11 @@ internal class SonyPostViewDrain(
     private fun accepted(result: PtpIpTransactionResult) =
         result is PtpIpTransactionResult.Response && result.response.code == 0x2001
 
-    private data class SonyPostViewState(val rawValue: Long, val destination: Long) {
+    private data class SonyPostViewState(
+        val rawValue: Long,
+        val destination: Long,
+        val destinationSnapshot: SonyCaptureDestination,
+    ) {
         val raw: Long get() = rawValue
         val count: Long get() = rawValue and 0x7fff
         val ready: Boolean get() = count > 0 && rawValue and 0x8000 != 0L
@@ -447,6 +703,7 @@ internal class SonyPostViewDrain(
         const val GET_OBJECT_INFO = 0x1008
         const val GET_PARTIAL_OBJECT = 0x101b
         const val GET_PROPERTIES = 0x9209
+        const val SET_DESTINATION = 0x9205
         const val SHOOTING_FILE_INFO = 0xd215
         const val SAVE_DESTINATION = 0xd222
         const val POSTVIEW_ENABLE = 0xd312
@@ -458,5 +715,6 @@ internal class SonyPostViewDrain(
         const val OBJECT_INFO_BYTES = 64 * 1024
         const val PROPERTY_BYTES = 1024 * 1024
         const val CONTROL_TIMEOUT_MS = 3_000L
+        const val DESTINATION_TIMEOUT_MS = 3_000L
     }
 }

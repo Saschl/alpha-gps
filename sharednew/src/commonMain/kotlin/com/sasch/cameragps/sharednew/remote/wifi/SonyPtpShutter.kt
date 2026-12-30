@@ -9,6 +9,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.seconds
@@ -73,6 +74,7 @@ internal class SonyPtpShutter(
         cameraDelaySeconds: Int = 0,
         /** Runs after releases following a full-press attempt; false finishes as Uncertain. */
         afterExposure: (suspend () -> Boolean)? = null,
+        onConfirmed: () -> Unit = {},
         onFocusing: (Boolean) -> Unit = {},
     ): SonyPtpCaptureResult {
         if (!capabilities.deviceInfo.supports(SonyPtpOperation.SDIO_CONTROL_DEVICE) ||
@@ -87,7 +89,9 @@ internal class SonyPtpShutter(
         }
         captureInProgress = true
         val result = try {
-            pressAndRelease(bulb, cameraDelaySeconds.coerceAtLeast(0), afterExposure, onFocusing)
+            pressAndRelease(
+                bulb, cameraDelaySeconds.coerceAtLeast(0), afterExposure, onConfirmed, onFocusing
+            )
         } finally {
             captureInProgress = false
         }
@@ -99,6 +103,7 @@ internal class SonyPtpShutter(
         bulb: BulbExposure?,
         cameraDelaySeconds: Int,
         afterExposure: (suspend () -> Boolean)?,
+        onConfirmed: () -> Unit,
         onFocusing: (Boolean) -> Unit,
     ): SonyPtpCaptureResult = coroutineScope {
         var halfMayBePressed = false
@@ -166,19 +171,47 @@ internal class SonyPtpShutter(
         if (!releaseFailed && attempt == SonyPtpCaptureResult.Submitted) {
             bulb?.phase(BulbPhase.Processing)
         }
-        val waitForConfirmation = if (fullMayBePressed &&
+        val drain = if (fullMayBePressed &&
             attempt !is SonyPtpCaptureResult.Rejected && afterExposure != null
-        ) afterExposure() else true
-        if (releaseFailed) SonyPtpCaptureResult.Uncertain
-        else if (attempt != SonyPtpCaptureResult.Submitted) attempt
-        else if (!waitForConfirmation) {
-            // coroutineScope also waits for children; cancel the pending event wait explicitly.
-            captureEvent?.cancel()
+        ) async { afterExposure() } else null
+        if (releaseFailed) {
+            drain?.await()
             SonyPtpCaptureResult.Uncertain
+        } else if (attempt != SonyPtpCaptureResult.Submitted) {
+            drain?.await()
+            attempt
         } else try {
-            val confirmed = if (bulb == null) captureEvent?.await() else
-                withTimeoutOrNull(bulb.elapsed + 30.seconds) { captureEvent?.await() }
+            var confirmed: Boolean? = null
+            var drainAccepted: Boolean? = null
+
+            suspend fun awaitConfirmation(): Boolean? =
+                if (bulb == null) captureEvent?.await() else
+                    withTimeoutOrNull(bulb.elapsed + 30.seconds) { captureEvent?.await() }
+
+            if (drain == null) {
+                confirmed = awaitConfirmation()
+                if (confirmed == true) onConfirmed()
+            } else {
+                select<Unit> {
+                    captureEvent?.onAwait {
+                        confirmed = it
+                        if (it) onConfirmed()
+                    }
+                    drain.onAwait { drainAccepted = it }
+                }
+                if (drainAccepted == false) {
+                    // A failed drain must not leave the event child delaying the uncertain result.
+                    captureEvent?.cancel()
+                } else {
+                    if (confirmed == null) {
+                        confirmed = awaitConfirmation()
+                        if (confirmed == true) onConfirmed()
+                    }
+                    drainAccepted = drain.await()
+                }
+            }
             when {
+                drainAccepted == false -> SonyPtpCaptureResult.Uncertain
                 confirmed == true -> SonyPtpCaptureResult.CaptureEventObserved
                 captureEvent == null -> SonyPtpCaptureResult.Submitted
                 reading.focusUnconfirmed && events?.isClosed?.value == false -> SonyPtpCaptureResult.FocusUnconfirmed

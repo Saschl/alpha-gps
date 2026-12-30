@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -30,9 +31,14 @@ class SonyPostViewDrainTest : WifiLoggingTest() {
     private fun string(value: String) = byteArrayOf((value.length + 1).toByte()) +
             value.flatMap { number(it.code.toLong(), 2).toList() }.toByteArray() + byteArrayOf(0, 0)
 
-    private fun property(code: Int, value: Long) =
-        number(code.toLong(), 2) + number(4, 2) + byteArrayOf(0, 1) +
-                number(0, 2) + number(value, 2) + byteArrayOf(0)
+    private fun property(code: Int, value: Long, options: List<Long>? = null): ByteArray {
+        val form = if (options == null) byteArrayOf(0) else {
+            byteArrayOf(2) + number(options.size.toLong(), 2) +
+                    options.flatMap { number(it, 2).toList() }.toByteArray() + number(0, 2)
+        }
+        return number(code.toLong(), 2) + number(4, 2) + byteArrayOf(0, 1) +
+                number(0, 2) + number(value, 2) + form
+    }
 
     private fun properties(state: State) = number(2, 8) +
             property(0xd215, state.raw) + property(0xd222, state.destination)
@@ -42,7 +48,9 @@ class SonyPostViewDrainTest : WifiLoggingTest() {
                 ByteArray(40) + string(filename) + string("") + byteArrayOf(0, 0)
 
     private fun ready(
-        operations: Set<Int> = setOf(0x9209, 0x1008, 0x101b, SonyPtpOperation.SDIO_CONTROL_DEVICE),
+        operations: Set<Int> = setOf(
+            0x9209, 0x9205, 0x1008, 0x101b, SonyPtpOperation.SDIO_CONTROL_DEVICE
+        ),
         vendorVersion: Long = 310,
     ) = SonyPtpInitializationResult.Ready(
         serverVersion = "4.00",
@@ -70,11 +78,23 @@ class SonyPostViewDrainTest : WifiLoggingTest() {
         var controlResponse = 0x2001
         var controlHandler: ((Request, Int) -> Int)? = null
         var dropNextControlDown = false
+        val destinationWrites = mutableListOf<Pair<List<Long>, ByteArray>>()
+        var destinationWriteHandler: ((Request, ByteArray) -> Int)? = null
         private var pendingControl: Request? = null
+        private var pendingDestination: Request? = null
 
         override suspend fun receive(): PtpIpPacket = replies.receive()
 
         override suspend fun send(packet: PtpIpPacket) {
+            if (packet.type == PtpIpPacketType.END_DATA && pendingDestination != null) {
+                val request = pendingDestination!!
+                pendingDestination = null
+                val payload = packet.body.copyOfRange(4, packet.body.size)
+                destinationWrites += request.params to payload
+                val response = destinationWriteHandler?.invoke(request, payload) ?: 0x2001
+                respond(request, Reply(responseCode = response), includeData = false)
+                return
+            }
             if (packet.type == PtpIpPacketType.END_DATA && pendingControl != null) {
                 val request = pendingControl!!
                 pendingControl = null
@@ -101,6 +121,10 @@ class SonyPostViewDrainTest : WifiLoggingTest() {
             requests += request
             if (request.code == SonyPtpOperation.SDIO_CONTROL_DEVICE) {
                 pendingControl = request
+                return
+            }
+            if (request.code == 0x9205) {
+                pendingDestination = request
                 return
             }
             val reply = when (request.code) {
@@ -160,10 +184,19 @@ class SonyPostViewDrainTest : WifiLoggingTest() {
             commandTimeoutMs = 100,
         ),
         capabilities: SonyPtpInitializationResult.Ready = ready(),
+        manageDestination: Boolean = false,
+        destinationState: SonyCaptureDestinationState = SonyCaptureDestinationState(),
     ) {
         val camera = Camera()
         val queue = PtpIpCommandQueue(camera, scope.backgroundScope)
-        val drain = SonyPostViewDrain(queue, capabilities, limits, scope.testScheduler.timeSource)
+        val drain = SonyPostViewDrain(
+            queue,
+            capabilities,
+            limits,
+            scope.testScheduler.timeSource,
+            destinationState,
+            manageDestination,
+        )
         fun close() = queue.close()
     }
 
@@ -633,6 +666,215 @@ class SonyPostViewDrainTest : WifiLoggingTest() {
         assertEquals(1, fixture.requests(0x101b).size)
         assertTrue(fixture.camera.requests.none { it.code == 0x920c })
         withContext(NonCancellable) { lease.release() }
+        fixture.close()
+    }
+
+    @Test
+    fun managedDestinationWritesAndRestoresWithoutPostWriteReadback() = runTest {
+        val fixture = Fixture(this, manageDestination = true)
+        fixture.camera.states += listOf(
+            State(0, 0x11),
+            State(0, 0x10), // Capture refresh.
+            State(0, 0x10), // Restore current-value check.
+        )
+        fixture.drain.initializeDestination()
+        assertTrue(fixture.drain.destinationRestoreNeeded)
+        assertEquals(
+            SonyPostViewLeaseMode.CameraOnly,
+            fixture.drain.acquire(refreshDestination = true).mode,
+        )
+        fixture.drain.restoreDestination()
+        assertEquals(
+            listOf(number(0x10, 2).toList(), number(0x11, 2).toList()),
+            fixture.camera.destinationWrites.map { it.second.toList() },
+        )
+        assertTrue(fixture.camera.destinationWrites.all { it.first == listOf(0xd222L) })
+        assertEquals(
+            listOf(0x9209, 0x9205, 0x9209, 0x9209, 0x9205),
+            fixture.camera.requests.map { it.code },
+        )
+        fixture.close()
+    }
+
+    @Test
+    fun alreadyCameraOnlyDoesNotRequireWriteCapability() = runTest {
+        val fixture = Fixture(
+            this,
+            capabilities = ready(operations = setOf(0x9209)),
+            manageDestination = true,
+        )
+        fixture.camera.states += listOf(State(0, 0x10), State(0, 0x10))
+        fixture.drain.initializeDestination()
+        assertTrue(fixture.camera.destinationWrites.isEmpty())
+        assertEquals(
+            SonyPostViewLeaseMode.Unsupported,
+            fixture.drain.acquire(refreshDestination = true).mode,
+        )
+        fixture.close()
+    }
+
+    @Test
+    fun rejectedDestinationWriteRollsBackOnceAndFailsOpen() = runTest {
+        val fixture = Fixture(this, manageDestination = true)
+        fixture.camera.states += listOf(State(0, 0x11), State(0, 0x10))
+        var writes = 0
+        fixture.camera.destinationWriteHandler = { _, _ -> if (++writes == 1) 0x2019 else 0x2001 }
+        val failure = assertFailsWith<WifiRemoteConnectException> {
+            fixture.drain.initializeDestination()
+        }
+        assertEquals(WifiRemoteFailure.CameraRefused, failure.failure)
+        assertEquals(
+            listOf(number(0x10, 2).toList(), number(0x11, 2).toList()),
+            fixture.camera.destinationWrites.map { it.second.toList() },
+        )
+        fixture.close()
+    }
+
+    @Test
+    fun acceptedWriteUsesRefreshedPolicyInsteadOfFailingOnStaleDestination() = runTest {
+        val fixture = Fixture(this, manageDestination = true)
+        // Every property read reports Destination Only, including a hypothetical immediate readback.
+        fixture.camera.propertyHandler = { _, _ -> Reply(data = properties(State(0, 0x01))) }
+        fixture.drain.initializeDestination()
+        assertEquals(
+            1,
+            fixture.requests(0x9209).size,
+            "Initialization must not read back the write"
+        )
+        assertEquals(1, fixture.camera.destinationWrites.size)
+        assertEquals(
+            number(0x10, 2).toList(),
+            fixture.camera.destinationWrites.single().second.toList(),
+        )
+        assertTrue(fixture.drain.destinationRestoreNeeded)
+
+        val lease = fixture.drain.acquire()
+        assertEquals(SonyPostViewLeaseMode.Drain, lease.mode)
+        assertEquals(0x01L, lease.destination)
+        assertEquals(2, fixture.requests(0x9209).size, "Lease acquisition refreshes policy")
+        assertTrue(!fixture.drain.destinationRestoreNeeded)
+        lease.release()
+        fixture.close()
+    }
+
+    @Test
+    fun rollbackDoesNotWriteWhenCurrentDestinationIsUnknownOrChanged() = runTest {
+        for (current in listOf<Long?>(null, 0x01L)) {
+            val fixture = Fixture(this, manageDestination = true)
+            fixture.camera.propertyHandler = { _, index ->
+                when (index) {
+                    0 -> Reply(data = properties(State(0, 0x11)))
+                    1 -> if (current == null) Reply(responseCode = 0x2019)
+                    else Reply(data = properties(State(0, current)))
+
+                    else -> Reply(data = properties(State(0, 0x11)))
+                }
+            }
+            fixture.camera.destinationWriteHandler = { _, _ -> 0x2019 }
+            assertFailsWith<WifiRemoteConnectException> {
+                fixture.drain.initializeDestination()
+            }
+            assertEquals(1, fixture.camera.destinationWrites.size)
+            assertEquals(
+                number(0x10, 2).toList(),
+                fixture.camera.destinationWrites.single().second.toList(),
+            )
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun destinationOptionsAreCheckedBeforeWriting() = runTest {
+        val fixture = Fixture(this, manageDestination = true)
+        fixture.camera.propertyHandler = { _, _ ->
+            Reply(
+                data = number(2, 8) + property(0xd215, 0) +
+                        property(0xd222, 0x11, listOf(0x01, 0x11))
+            )
+        }
+        val failure = assertFailsWith<WifiRemoteConnectException> {
+            fixture.drain.initializeDestination()
+        }
+        assertEquals(WifiRemoteFailure.CameraRefused, failure.failure)
+        assertTrue(fixture.camera.destinationWrites.isEmpty())
+        assertEquals(1, fixture.requests(0x9209).size)
+        fixture.close()
+    }
+
+    @Test
+    fun observedUserDestinationChangeSuppressesRestore() = runTest {
+        val state = SonyCaptureDestinationState()
+        val fixture = Fixture(this, manageDestination = true, destinationState = state)
+        fixture.camera.states += listOf(State(0, 0x11), State(0, 0x01))
+        fixture.drain.initializeDestination()
+        val lease = fixture.drain.acquire(refreshDestination = true)
+        assertEquals(SonyPostViewLeaseMode.Drain, lease.mode)
+        assertTrue(state.userChanged)
+        assertTrue(!fixture.drain.destinationRestoreNeeded)
+        lease.release()
+        val writes = fixture.camera.destinationWrites.size
+        val requests = fixture.camera.requests.size
+        fixture.drain.restoreDestination()
+        assertEquals(writes, fixture.camera.destinationWrites.size)
+        assertEquals(requests, fixture.camera.requests.size)
+        fixture.close()
+    }
+
+    @Test
+    fun hostDestinationChangesContinueAnActiveDrain() = runTest {
+        for ((first, second) in listOf(0x01L to 0x11L, 0x11L to 0x01L)) {
+            val state = SonyCaptureDestinationState()
+            val fixture = Fixture(this, manageDestination = true, destinationState = state)
+            fixture.camera.states += listOf(
+                State(0, 0x10),
+                State(0, first),
+                State(0x8001, first),
+                State(0x8001, second),
+                State(0, second),
+            )
+            fixture.camera.objectInfos += info(3, "A.JPG")
+            fixture.camera.objectInfos += info(4, "B.JPG")
+            fixture.drain.initializeDestination()
+            val lease = fixture.drain.acquire(refreshDestination = true)
+            assertEquals(SonyPostViewDrainResult.Drained(2, 7), lease.drainBeforeCapture())
+            assertTrue(state.userChanged)
+            lease.release()
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun cameraOnlyChangeStopsActiveDrainBeforeObjectRead() = runTest {
+        val state = SonyCaptureDestinationState()
+        val fixture = Fixture(this, manageDestination = true, destinationState = state)
+        fixture.camera.states += listOf(
+            State(0, 0x10), State(0, 0x01), State(0x8001, 0x10),
+        )
+        fixture.drain.initializeDestination()
+        val lease = fixture.drain.acquire(refreshDestination = true)
+        assertEquals(
+            SonyPostViewDrainResult.Failed(SonyPostViewDrainFailure.DestinationChanged),
+            lease.drainBeforeCapture(),
+        )
+        assertTrue(fixture.requests(0x1008).isEmpty())
+        assertTrue(state.userChanged)
+        assertEquals(SonyPostViewLeaseMode.CameraOnly, fixture.drain.acquire().mode)
+        lease.release()
+        fixture.close()
+    }
+
+    @Test
+    fun restoreReadFailureDoesNotIssueAnotherWrite() = runTest {
+        val fixture = Fixture(this, manageDestination = true)
+        fixture.camera.propertyHandler = { _, index ->
+            when (index) {
+                0 -> Reply(data = properties(State(0, 0x11)))
+                else -> Reply(responseCode = 0x2019)
+            }
+        }
+        fixture.drain.initializeDestination()
+        fixture.drain.restoreDestination()
+        assertEquals(1, fixture.camera.destinationWrites.size)
         fixture.close()
     }
 

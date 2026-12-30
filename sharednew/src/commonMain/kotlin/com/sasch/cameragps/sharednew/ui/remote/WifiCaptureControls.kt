@@ -41,6 +41,8 @@ import cameragps.sharednew.generated.resources.self_timer_stop
 import cameragps.sharednew.generated.resources.self_timer_title
 import cameragps.sharednew.generated.resources.wifi_remote_capture
 import cameragps.sharednew.generated.resources.wifi_remote_captured
+import cameragps.sharednew.generated.resources.wifi_remote_draining
+import cameragps.sharednew.generated.resources.wifi_remote_draining_short
 import cameragps.sharednew.generated.resources.wifi_remote_photos
 import cameragps.sharednew.generated.resources.wifi_remote_rejected
 import cameragps.sharednew.generated.resources.wifi_remote_shooting
@@ -83,6 +85,7 @@ fun WifiCaptureControls(
                 Text(stringResource(Res.string.self_timer_countdown, state.selfTimer.countingDown))
             else when (state.capture) {
                 WifiCaptureStatus.Captured -> Text(stringResource(Res.string.wifi_remote_captured))
+                WifiCaptureStatus.Draining -> Text(stringResource(Res.string.wifi_remote_draining))
                 WifiCaptureStatus.Uncertain -> Text(stringResource(Res.string.wifi_remote_uncertain))
                 WifiCaptureStatus.Rejected -> Text(stringResource(Res.string.wifi_remote_rejected))
                 WifiCaptureStatus.Idle -> if (bulb.phase != BulbPhase.Idle) BulbTimerStatus(bulb)
@@ -112,6 +115,7 @@ fun WifiCaptureControls(
                         countingDown -> Res.string.self_timer_stop
                         state.capture == WifiCaptureStatus.Focusing -> Res.string.capture_focusing
                         state.capture == WifiCaptureStatus.Shooting -> Res.string.wifi_remote_shooting
+                        state.capture == WifiCaptureStatus.Draining -> Res.string.wifi_remote_draining_short
                         else -> Res.string.wifi_remote_capture
                     }
                 )
