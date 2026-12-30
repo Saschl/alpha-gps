@@ -85,6 +85,7 @@ class SonyLiveViewStreamTest : WifiLoggingTest() {
         controls: Set<Int> = setOf(0xd312, 0xd313),
         drain: Boolean = false,
         destination: Long = 0x11,
+        manageDestination: Boolean = false,
         http: SonyLiveViewHttpTransport,
     ) {
         val camera = Camera().apply { this.destination = if (drain) destination else null }
@@ -100,7 +101,9 @@ class SonyLiveViewStreamTest : WifiLoggingTest() {
                 }
             }), null
         )
-        val postview = if (drain) SonyPostViewDrain(queue, capabilities) else null
+        val postview = if (drain) SonyPostViewDrain(
+            queue, capabilities, manageDestination = manageDestination
+        ) else null
         val preview = SonyLiveViewStream(
             queue, capabilities, monitor, http,
             StandardTestDispatcher(scope.testScheduler), postview
@@ -253,6 +256,40 @@ class SonyLiveViewStreamTest : WifiLoggingTest() {
             listOf(0xd312 to 1, 0xd313 to 2, 0xd313 to 1, 0xd312 to 1),
             fixture.camera.controls,
         )
+        fixture.close()
+    }
+
+    @Test
+    fun staleCameraOnlyPreviewCannotDisableNewDrainLease() = runTest {
+        val stream = Stream()
+        val fixture = Fixture(
+            this, drain = true, destination = 0x10L, manageDestination = true
+        ) { stream }
+        val oldPreview = async { runCatching { fixture.preview.frames(endpoint).first() } }
+        runCurrent()
+        assertEquals(listOf(0xd312 to 1, 0xd313 to 2), fixture.camera.controls)
+
+        fixture.camera.destination = 0x01L
+        val capture = fixture.postview!!.acquire(refreshDestination = true)
+        assertEquals(SonyPostViewLeaseMode.Drain, capture.mode)
+        assertEquals(0xd312 to 2, fixture.camera.controls.last())
+
+        oldPreview.cancel()
+        runCurrent()
+        oldPreview.join()
+        assertEquals(
+            listOf(
+                0xd312 to 1,
+                0xd313 to 2,
+                0xd312 to 2,
+                0xd313 to 1,
+            ),
+            fixture.camera.controls,
+            "Stale Camera Only cleanup must not disable the capture's Drain lease",
+        )
+
+        capture.release()
+        assertEquals(0xd312 to 1, fixture.camera.controls.last())
         fixture.close()
     }
 

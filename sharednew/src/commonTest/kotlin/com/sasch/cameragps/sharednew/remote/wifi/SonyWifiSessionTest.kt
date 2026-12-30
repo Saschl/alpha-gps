@@ -1,6 +1,7 @@
 package com.sasch.cameragps.sharednew.remote.wifi
 
 import com.sasch.cameragps.sharednew.bluetooth.session.CameraSessionRegistry
+import com.sasch.cameragps.sharednew.remote.BulbExposure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -18,6 +19,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SonyWifiSessionTest : WifiLoggingTest() {
@@ -56,6 +58,8 @@ class SonyWifiSessionTest : WifiLoggingTest() {
         var emitCaptureEvent = true
         val drainStates = mutableListOf<Pair<Long, Long>>()
         var drainStateIndex = 0
+        var drainStateHandler: ((Int) -> Pair<Long, Long>)? = null
+        var onPostviewChunk: (() -> Unit)? = null
         val controlValues = mutableListOf<Triple<Int, Int, Int>>()
 
         inner class Peer(val session: Int, val event: Boolean) : PtpIpPacketConnection {
@@ -218,8 +222,12 @@ class SonyWifiSessionTest : WifiLoggingTest() {
                         val preparation = property(0xd295, 1)
                         if (!drainCapable) number(1, 8) + preparation else {
                             val index = drainStateIndex++
-                            val state = if (drainStates.isEmpty()) 0L to saveDestination
-                            else drainStates[minOf(index, drainStates.lastIndex)]
+                            val state =
+                                drainStateHandler?.invoke(index) ?: if (drainStates.isEmpty()) {
+                                    0L to saveDestination
+                                } else {
+                                    drainStates[minOf(index, drainStates.lastIndex)]
+                                }
                             number(3, 8) + preparation + property(0xd215, state.first) +
                                     property(0xd222, state.second)
                         }
@@ -235,7 +243,9 @@ class SonyWifiSessionTest : WifiLoggingTest() {
                                 byteArrayOf(0, 0, 0)
                     }
 
-                    0x101b -> ByteArray(params[2].toInt())
+                    0x101b -> ByteArray(params[2].toInt()).also {
+                        if (!rejected) onPostviewChunk?.invoke()
+                    }
 
                     0x9805 -> {
                         fun prop(code: Long, kind: Long, value: ByteArray) =
@@ -275,6 +285,7 @@ class SonyWifiSessionTest : WifiLoggingTest() {
         suspend fun open(
             scope: CoroutineScope,
             manageDestination: Boolean = false,
+            timeSource: TimeSource = TimeSource.Monotonic,
         ): WifiRemoteConnection = openSonyWifiSession(
             this, scope, "192.168.1.1", {
                 previewOpened++
@@ -297,10 +308,17 @@ class SonyWifiSessionTest : WifiLoggingTest() {
                     override suspend fun abort() {}
                 }
             }, { null }, { null }, releaseNetwork = { releaseCount++ },
-            manageDestination = manageDestination
+            manageDestination = manageDestination,
+            timeSource = timeSource,
         )
 
         fun openModes() = operations.filter { it.second == 0x9210 }.map { it.third }
+        fun sendCaptureEvent() {
+            channels.first { it.event }.replies.trySend(
+                PtpIpPacket(8, byteArrayOf(0x0d, 0x40) + ByteArray(4))
+            )
+        }
+
         fun destinationWriteValues() = destinationWrites.map { write ->
             write.third.indices.fold(0L) { value, index ->
                 value or ((write.third[index].toLong() and 255) shl (8 * index))
@@ -881,6 +899,51 @@ class SonyWifiSessionTest : WifiLoggingTest() {
             assertEquals(modesBeforePrepare, camera.openModes().size)
             assertTrue(camera.destinationWrites.isEmpty())
             assertEquals(0x10L, camera.saveDestination)
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun delayedPostviewSurvivesLongBulbExposureInDestinationOnlyMode() = runTest {
+        val camera = managedCamera()
+        val connection = camera.open(
+            backgroundScope,
+            manageDestination = true,
+            timeSource = testScheduler.timeSource,
+        )
+        try {
+            camera.emitCaptureEvent = false
+            camera.saveDestination = 0x01L
+            var ready = false
+            var drained = false
+            camera.drainStateHandler = {
+                val raw = if (drained) 0L else if (ready) 0x8001L else 0L
+                raw to 0x01L
+            }
+            camera.onPostviewChunk = { drained = true }
+            val bulb = BulbExposure(30, {}, testScheduler.timeSource)
+            var confirmations = 0
+            val result = async {
+                connection.captureBulbWithConfirmation(bulb) { confirmations++ }
+            }
+
+            runCurrent()
+            advanceTimeBy(500)
+            runCurrent()
+            advanceTimeBy(30_000)
+            runCurrent()
+            advanceTimeBy(40_000)
+            runCurrent()
+
+            ready = true
+            camera.sendCaptureEvent()
+            advanceTimeBy(100)
+            runCurrent()
+
+            assertEquals(1, confirmations)
+            assertEquals(WifiCaptureStatus.Captured, result.await())
+            assertEquals(1, camera.operations.count { it.second == 0x101b })
         } finally {
             connection.close()
         }

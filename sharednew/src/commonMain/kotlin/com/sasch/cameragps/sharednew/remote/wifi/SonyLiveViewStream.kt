@@ -77,7 +77,8 @@ internal class SonyLiveViewStream(
                 ) {
                     postviewDisableAttempted = true
                     // Fallback for cameras without a safe drain policy. This never changes d222.
-                    control(POSTVIEW_ENABLE, false, mandatory = true)
+                    if (postview == null) control(POSTVIEW_ENABLE, false, mandatory = true)
+                    else postview.disableLegacyFallback("before live view")
                 }
                 if (enableControls) {
                     liveviewAttempted = true
@@ -114,11 +115,14 @@ internal class SonyLiveViewStream(
                             )
                         } finally {
                             try {
-                                if (postviewDisableAttempted) control(
-                                    POSTVIEW_ENABLE,
-                                    false,
-                                    mandatory = true
-                                )
+                                if (postviewDisableAttempted) {
+                                    if (postview == null) control(
+                                        POSTVIEW_ENABLE,
+                                        false,
+                                        mandatory = true
+                                    )
+                                    else postview.disableLegacyFallback("after live view")
+                                }
                             } finally {
                                 try {
                                     postviewLease?.release()

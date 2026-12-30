@@ -337,7 +337,7 @@ class SonyPtpShutterTest : WifiLoggingTest() {
         val shutter = SonyPtpShutter(queue, ready(), monitor)
         (1..4).forEach(transport::response)
         var callbacks = 0
-        val result = shutter.captureStill(afterExposure = {
+        val result = shutter.captureStill(afterExposure = { _ ->
             callbacks++
             assertEquals(
                 listOf(2, 2, 1, 1),
@@ -367,7 +367,7 @@ class SonyPtpShutterTest : WifiLoggingTest() {
             }
         }
         var callbacks = 0
-        val result = shutter.captureStill(afterExposure = {
+        val result = shutter.captureStill(afterExposure = { _ ->
             callbacks++
             assertEquals(
                 listOf(2, 2, 1, 1),
@@ -389,6 +389,41 @@ class SonyPtpShutterTest : WifiLoggingTest() {
     }
 
     @Test
+    fun postExposureBudgetIncludesExposureAndCameraDelay() = runTest {
+        for ((bulbSeconds, expectedBudget) in listOf(null to 45_000L, 30 to 70_000L)) {
+            val transport = Transport()
+            val eventConnection = TestEventConnection()
+            val monitor = PtpIpEventMonitor(eventConnection, backgroundScope)
+            val queue = PtpIpCommandQueue(transport, backgroundScope)
+            val shutter = SonyPtpShutter(queue, ready(), monitor, halfPressHoldMs = 0)
+            (1..4).forEach(transport::response)
+            val bulb = bulbSeconds?.let { BulbExposure(it, {}, testScheduler.timeSource) }
+            var budget: Long? = null
+            val result = async {
+                shutter.captureStill(
+                    bulb = bulb,
+                    cameraDelaySeconds = 10,
+                    afterExposure = { timeoutMs ->
+                        budget = timeoutMs
+                        false
+                    },
+                )
+            }
+
+            runCurrent()
+            if (bulb != null) {
+                advanceTimeBy(30_000)
+                runCurrent()
+            }
+
+            assertEquals(SonyPtpCaptureResult.Uncertain, result.await())
+            assertEquals(expectedBudget, budget)
+            queue.close()
+            monitor.close()
+        }
+    }
+
+    @Test
     fun confirmationIsEarlyWhileCaptureStaysBusyUntilDrainFinishes() = runTest {
         for (drainAccepted in listOf(true, false)) {
             val transport = Transport()
@@ -401,7 +436,7 @@ class SonyPtpShutterTest : WifiLoggingTest() {
             var confirmations = 0
             val result = async {
                 shutter.captureStill(
-                    afterExposure = { drain.await() },
+                    afterExposure = { _ -> drain.await() },
                     onConfirmed = { confirmations++ },
                 )
             }

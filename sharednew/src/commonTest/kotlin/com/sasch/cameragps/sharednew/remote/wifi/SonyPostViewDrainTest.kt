@@ -382,6 +382,44 @@ class SonyPostViewDrainTest : WifiLoggingTest() {
     }
 
     @Test
+    fun postDrainExtendedBudgetCoversFirstObjectStallAndOverallTimeouts() = runTest {
+        val fixture = Fixture(
+            this,
+            SonyPostViewDrainLimits(
+                overallTimeoutMs = 120,
+                firstObjectTimeoutMs = 100,
+                stallTimeoutMs = 100,
+                pollIntervalMs = 20,
+                commandTimeoutMs = 100,
+            ),
+        )
+        var ready = false
+        var drained = false
+        fixture.camera.propertyHandler = { _, _ ->
+            val raw = if (drained) 0L else if (ready) 0x8001L else 1L
+            Reply(data = properties(State(raw, 0x01)))
+        }
+        fixture.camera.objectInfos += info(3)
+        fixture.camera.partialHandler = { request ->
+            drained = true
+            Reply(data = ByteArray(request.params[2].toInt()))
+        }
+        val lease = fixture.drain.acquire()
+        val result = async { lease.drainAfterCapture(250) }
+
+        advanceTimeBy(200)
+        runCurrent()
+        assertTrue(!result.isCompleted)
+
+        ready = true
+        advanceTimeBy(20)
+        runCurrent()
+        assertEquals(SonyPostViewDrainResult.Drained(1, 3), result.await())
+        lease.release()
+        fixture.close()
+    }
+
+    @Test
     fun objectSizeCountAndTotalByteLimitsStopBeforeMoreReads() = runTest {
         val count = Fixture(
             this,

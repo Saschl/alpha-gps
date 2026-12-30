@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 internal object SonyPtpControlCode {
@@ -72,8 +73,8 @@ internal class SonyPtpShutter(
     suspend fun captureStill(
         bulb: BulbExposure? = null,
         cameraDelaySeconds: Int = 0,
-        /** Runs after releases following a full-press attempt; false finishes as Uncertain. */
-        afterExposure: (suspend () -> Boolean)? = null,
+        /** Runs after releases with the confirmation budget in ms; false finishes as Uncertain. */
+        afterExposure: (suspend (Long) -> Boolean)? = null,
         onConfirmed: () -> Unit = {},
         onFocusing: (Boolean) -> Unit = {},
     ): SonyPtpCaptureResult {
@@ -102,7 +103,7 @@ internal class SonyPtpShutter(
     private suspend fun pressAndRelease(
         bulb: BulbExposure?,
         cameraDelaySeconds: Int,
-        afterExposure: (suspend () -> Boolean)?,
+        afterExposure: (suspend (Long) -> Boolean)?,
         onConfirmed: () -> Unit,
         onFocusing: (Boolean) -> Unit,
     ): SonyPtpCaptureResult = coroutineScope {
@@ -171,9 +172,14 @@ internal class SonyPtpShutter(
         if (!releaseFailed && attempt == SonyPtpCaptureResult.Submitted) {
             bulb?.phase(BulbPhase.Processing)
         }
+        val confirmationBudget = if (bulb == null) {
+            (reading.confirmationMs(confirmationTimeoutMs) + cameraDelaySeconds * 1_000L).milliseconds
+        } else {
+            bulb.elapsed + 30.seconds + cameraDelaySeconds.seconds
+        }
         val drain = if (fullMayBePressed &&
             attempt !is SonyPtpCaptureResult.Rejected && afterExposure != null
-        ) async { afterExposure() } else null
+        ) async { afterExposure(confirmationBudget.inWholeMilliseconds) } else null
         if (releaseFailed) {
             drain?.await()
             SonyPtpCaptureResult.Uncertain
@@ -186,7 +192,7 @@ internal class SonyPtpShutter(
 
             suspend fun awaitConfirmation(): Boolean? =
                 if (bulb == null) captureEvent?.await() else
-                    withTimeoutOrNull(bulb.elapsed + 30.seconds) { captureEvent?.await() }
+                    withTimeoutOrNull(confirmationBudget) { captureEvent?.await() }
 
             if (drain == null) {
                 confirmed = awaitConfirmation()

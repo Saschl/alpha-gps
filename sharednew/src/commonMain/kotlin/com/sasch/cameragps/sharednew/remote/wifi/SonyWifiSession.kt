@@ -40,10 +40,11 @@ internal suspend fun openSonyWifiSession(
     networkLost: Flow<Unit> = emptyFlow(),
     releaseNetwork: () -> Unit = {},
     manageDestination: Boolean = true,
+    timeSource: TimeSource = TimeSource.Monotonic,
 ): WifiRemoteConnection {
     val connection = SonyWifiConnection(
         connections, scope, host, http, imageStore,
-        decodeThumbnail, decodePreview, networkLost, releaseNetwork, manageDestination
+        decodeThumbnail, decodePreview, networkLost, releaseNetwork, manageDestination, timeSource
     )
     try {
         connection.open()
@@ -66,6 +67,7 @@ private class SonyWifiConnection(
     networkLost: Flow<Unit>,
     private val releaseNetwork: () -> Unit,
     private val manageDestination: Boolean,
+    private val timeSource: TimeSource,
 ) : WifiRemoteConnection {
     private val log = logging("SonyWifiSession")
 
@@ -95,6 +97,7 @@ private class SonyWifiConnection(
         val postview = SonyPostViewDrain(
             ptp.commands,
             ready,
+            timeSource = timeSource,
             destinationState = destinationState,
             manageDestination = manageDestination,
         )
@@ -249,8 +252,9 @@ private class SonyWifiConnection(
                 }
             }
             var postDrain: SonyPostViewDrainResult? = null
-            val result = captureWithShutter(session, exposure, onFocusing, onConfirmed) {
-                val drained = lease.drainAfterCapture()
+            val result =
+                captureWithShutter(session, exposure, onFocusing, onConfirmed) { timeoutMs ->
+                    val drained = lease.drainAfterCapture(timeoutMs)
                 postDrain = drained
                 // A failed drain makes the camera state uncertain now; do not wait for an event
                 // timeout or issue another shutter command.
@@ -293,7 +297,7 @@ private class SonyWifiConnection(
         exposure: BulbExposure?,
         onFocusing: (Boolean) -> Unit,
         onConfirmed: () -> Unit = {},
-        afterExposure: (suspend () -> Boolean)? = null,
+        afterExposure: (suspend (Long) -> Boolean)? = null,
     ) = session.shutter.captureStill(
         bulb = exposure,
         cameraDelaySeconds = session.selfTimer.selectedSeconds,

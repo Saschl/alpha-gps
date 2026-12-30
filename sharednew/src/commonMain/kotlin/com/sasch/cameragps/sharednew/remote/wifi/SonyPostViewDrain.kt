@@ -91,8 +91,8 @@ internal class SonyPostViewLease internal constructor(
         owner?.drain(this, waitForFirstObject = false)
             ?: SonyPostViewDrainResult.Failed(SonyPostViewDrainFailure.Unsupported)
 
-    suspend fun drainAfterCapture(): SonyPostViewDrainResult =
-        owner?.drain(this, waitForFirstObject = true)
+    suspend fun drainAfterCapture(firstObjectTimeoutMs: Long? = null): SonyPostViewDrainResult =
+        owner?.drain(this, waitForFirstObject = true, firstObjectTimeoutMs = firstObjectTimeoutMs)
             ?: SonyPostViewDrainResult.Failed(SonyPostViewDrainFailure.Unsupported)
 }
 
@@ -385,6 +385,16 @@ internal class SonyPostViewDrain(
         }
     }
 
+    /** A stale Camera Only preview must not disable a newer Drain lease. */
+    internal suspend fun disableLegacyFallback(context: String) = leaseMutex.withLock {
+        if (!closed && holders == 0) {
+            // Keep the check and command atomic with capture lease acquisition.
+            withContext(NonCancellable) { disable(context) }
+        } else if (!closed) {
+            log.d { "Wi-Fi postview legacy disable $context skipped; drain lease active" }
+        }
+    }
+
     private suspend fun disable(context: String) {
         val result = control(false, mandatory = true)
         if (accepted(result)) mayBeEnabled = false
@@ -397,7 +407,12 @@ internal class SonyPostViewDrain(
     internal suspend fun drain(
         lease: SonyPostViewLease,
         waitForFirstObject: Boolean,
+        firstObjectTimeoutMs: Long? = null,
     ): SonyPostViewDrainResult {
+        val firstObjectTimeout = firstObjectTimeoutMs ?: limits.firstObjectTimeoutMs
+        require(firstObjectTimeout > 0)
+        val overallTimeout = limits.overallTimeoutMs +
+                (firstObjectTimeout - limits.firstObjectTimeoutMs).coerceAtLeast(0)
         val unavailable = leaseMutex.withLock {
             when {
                 closed -> SonyPostViewDrainResult.Failed(SonyPostViewDrainFailure.Closed)
@@ -409,8 +424,8 @@ internal class SonyPostViewDrain(
         }
         if (unavailable != null) return unavailable
         return try {
-            withTimeout(limits.overallTimeoutMs.milliseconds) {
-                drainLoop(waitForFirstObject, lease.destination!!)
+            withTimeout(overallTimeout.milliseconds) {
+                drainLoop(waitForFirstObject, lease.destination!!, firstObjectTimeout)
             }
         } catch (timeout: TimeoutCancellationException) {
             // Do not turn cancellation of the owning capture/session into a drain result.
@@ -422,6 +437,7 @@ internal class SonyPostViewDrain(
     private suspend fun drainLoop(
         waitForFirstObject: Boolean,
         expectedDestination: Long,
+        firstObjectTimeoutMs: Long,
     ): SonyPostViewDrainResult {
         val started = timeSource.markNow()
         var lastProgress = started
@@ -432,9 +448,9 @@ internal class SonyPostViewDrain(
         while (true) {
             val now = timeSource.markNow()
             if (waitForFirstObject && objects == 0 &&
-                started.elapsedNow() >= limits.firstObjectTimeoutMs.milliseconds
+                started.elapsedNow() >= firstObjectTimeoutMs.milliseconds
             ) {
-                log.d { "Wi-Fi postview no object after ${limits.firstObjectTimeoutMs}ms" }
+                log.d { "Wi-Fi postview no object after ${firstObjectTimeoutMs}ms" }
                 return SonyPostViewDrainResult.NoObject
             }
 
@@ -481,7 +497,12 @@ internal class SonyPostViewDrain(
                 continue
             }
             if (!state.ready) {
-                if (lastProgress.elapsedNow() >= limits.stallTimeoutMs.milliseconds) {
+                val timeoutMs = if (waitForFirstObject && objects == 0) {
+                    maxOf(limits.stallTimeoutMs, firstObjectTimeoutMs)
+                } else {
+                    limits.stallTimeoutMs
+                }
+                if (lastProgress.elapsedNow() >= timeoutMs.milliseconds) {
                     return SonyPostViewDrainResult.Failed(SonyPostViewDrainFailure.ProcessingStalled)
                 }
                 delay(limits.pollIntervalMs.milliseconds)
