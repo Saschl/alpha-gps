@@ -721,6 +721,27 @@ class SonyWifiSessionTest : WifiLoggingTest() {
     }
 
     @Test
+    fun missingDestinationPropertyKeepsLegacyPathWhenManagementIsEnabled() = runTest {
+        val camera = Camera().apply {
+            version = "4.00"
+            drainCapable = false
+        }
+        val connection = camera.open(backgroundScope, manageDestination = true)
+        try {
+            assertTrue(connection.canCapture)
+            assertEquals(WifiCaptureStatus.Captured, connection.capture())
+            assertEquals(0, camera.drainStateIndex)
+            assertTrue(camera.destinationWrites.isEmpty())
+            assertTrue(camera.operations.none { it.second == 0x1008 || it.second == 0x101b })
+
+            connection.prepareToDisconnect()
+            assertTrue(camera.destinationWrites.isEmpty())
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
     fun definiteFullPressRejectionDoesNotPostDrainOrRetry() = runTest {
         val camera = Camera().apply {
             version = "4.00"

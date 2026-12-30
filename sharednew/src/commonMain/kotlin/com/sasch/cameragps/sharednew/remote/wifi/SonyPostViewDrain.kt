@@ -138,14 +138,13 @@ internal class SonyPostViewDrain(
     private val destinationWriteSupported =
         destinationReadSupported && capabilities.deviceInfo.supports(SET_DESTINATION)
 
-    /** Force Camera Only once per Wi-Fi connection, retaining the original value for teardown. */
+    /**
+     * Force Camera Only once per Wi-Fi connection when supported, retaining the original value for
+     * teardown. Cameras without readable destination support keep the legacy unmanaged path.
+     */
     suspend fun initializeDestination() = leaseMutex.withLock {
-        if (!manageDestination || destinationState.initialized) return@withLock
-        if (!destinationReadSupported) {
-            destinationFailure(
-                WifiRemoteFailure.CameraRefused,
-                "camera does not advertise Still Image Save Destination reads",
-            )
+        if (!manageDestination || !destinationReadSupported || destinationState.initialized) {
+            return@withLock
         }
         val initial = readState(DESTINATION_TIMEOUT_MS, requireShootingInfo = false)
             ?: destinationFailure(
@@ -301,9 +300,10 @@ internal class SonyPostViewDrain(
     }
 
     // Managed leases refresh for policy selection, not to verify or roll back an accepted write.
+    // Missing destination read support disables management rather than rejecting the session.
     suspend fun acquire(refreshDestination: Boolean = manageDestination): SonyPostViewLease =
         leaseMutex.withLock {
-            if (manageDestination && refreshDestination && !closed) {
+            if (manageDestination && destinationReadSupported && refreshDestination && !closed) {
                 val state = readState(requireShootingInfo = capabilitiesSupported)
                     ?: return@withLock failed(SonyPostViewDrainFailure.PropertyRead)
                 observeDestinationLocked(state.destination)
