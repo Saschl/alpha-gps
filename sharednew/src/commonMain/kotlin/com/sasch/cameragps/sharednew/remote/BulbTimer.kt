@@ -5,10 +5,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
-import kotlin.time.Duration
 
 internal val bulbDurationSeconds = 1..3600
 
@@ -44,7 +44,11 @@ class BulbExposure(
     }
 
     private val stop = CompletableDeferred<Unit>()
+
+    /** Actual exposure time, excluding any initial camera delay. */
     var elapsed: Duration = Duration.ZERO
+        private set
+    internal var initialDelayElapsed: Duration = Duration.ZERO
         private set
     val stopRequested: Boolean get() = stop.isCompleted
     fun stop() {
@@ -55,24 +59,31 @@ class BulbExposure(
         publish(BulbTimerState(phase))
     }
 
-    suspend fun hold() = coroutineScope {
+    suspend fun hold(initialDelay: Duration = Duration.ZERO) = coroutineScope {
+        require(initialDelay.isFinite() && initialDelay >= Duration.ZERO)
         val started = timeSource.markNow()
+        if (initialDelay > Duration.ZERO) phase(BulbPhase.Starting)
         val ticker = launch {
             while (true) {
-                val remaining = (seconds.seconds - started.elapsedNow()).inWholeMilliseconds
-                publish(
-                    BulbTimerState(
-                        BulbPhase.Exposing,
-                        ((remaining + 999) / 1000).toInt().coerceAtLeast(0)
+                val exposingFor = started.elapsedNow() - initialDelay
+                if (exposingFor >= Duration.ZERO) {
+                    val remaining = (seconds.seconds - exposingFor).inWholeMilliseconds
+                    publish(
+                        BulbTimerState(
+                            BulbPhase.Exposing,
+                            ((remaining + 999) / 1000).toInt().coerceAtLeast(0)
+                        )
                     )
-                )
+                }
                 delay(200.milliseconds)
             }
         }
         try {
-            withTimeoutOrNull(seconds.seconds) { stop.await() }
+            withTimeoutOrNull(initialDelay + seconds.seconds) { stop.await() }
         } finally {
-            elapsed = started.elapsedNow()
+            val held = started.elapsedNow()
+            initialDelayElapsed = if (held < initialDelay) held else initialDelay
+            elapsed = if (held > initialDelay) held - initialDelay else Duration.ZERO
             ticker.cancel()
             phase(BulbPhase.Stopping)
         }

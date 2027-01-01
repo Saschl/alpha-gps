@@ -141,7 +141,7 @@ internal class SonyPtpShutter(
                 val fullOutcome = outcome(full)
                 if (fullOutcome != SonyPtpCaptureResult.Submitted) return@attempt fullOutcome
                 submitted = true
-                bulb?.hold()
+                bulb?.hold(cameraDelaySeconds.seconds)
                 SonyPtpCaptureResult.Submitted
             }
         } finally {
@@ -175,7 +175,9 @@ internal class SonyPtpShutter(
         val confirmationBudget = if (bulb == null) {
             (reading.confirmationMs(confirmationTimeoutMs) + cameraDelaySeconds * 1_000L).milliseconds
         } else {
-            bulb.elapsed + 30.seconds + cameraDelaySeconds.seconds
+            val remainingCameraDelay =
+                (cameraDelaySeconds.seconds - bulb.initialDelayElapsed).coerceAtLeast(0.milliseconds)
+            bulb.elapsed + 30.seconds + remainingCameraDelay
         }
         val drain = if (fullMayBePressed &&
             attempt !is SonyPtpCaptureResult.Rejected && afterExposure != null
