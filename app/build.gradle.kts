@@ -108,6 +108,10 @@ android {
     buildFeatures {
         compose = true
     }
+
+    sourceSets {
+        getByName("main").res.directories.add(rootDir.resolve("resources").absolutePath)
+    }
 }
 
 kotlin {

@@ -493,6 +493,8 @@
     <string name="self_timer_off_note">Aus: Die Kamera löst sofort aus, sobald du auf den Auslöser tippst.</string>
     <string name="self_timer_camera_note">Die Kamera nutzt ihren eigenen Selbstauslöser über %1$d Sekunden, der Auslöser kommt daher sofort.</string>
     <string name="self_timer_app_note">Diese App zählt %1$d Sekunden herunter und veranlasst dann die Kamera zum Auslösen.</string>
+    <string name="self_timer_sound_title">Countdown-Ton</string>
+    <string name="self_timer_sound_description">Bei jeder Sekunde kurz piepen und während der letzten 2 Sekunden doppelt so schnell piepen, wenn das Telefon die Verzögerung herunterzählt.</string>
     <string name="self_timer_options">Die Kamera bietet: %1$s</string>
     <string name="wifi_remote_hold_hint">Tippen zum Auslösen. Für Bulb gedrückt halten, zum Beenden loslassen. Kamera auf BULB stellen.</string>
     <string name="wifi_remote_photos">Fotos</string>

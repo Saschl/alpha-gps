@@ -12,8 +12,13 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import java.net.InetAddress
 
-fun createAndroidWifiRemoteController(context: Context, scope: CoroutineScope,
-                                      orchestrator: CameraSessionOrchestrator): WifiRemoteController {
+fun createAndroidWifiRemoteController(
+    context: Context,
+    scope: CoroutineScope,
+    orchestrator: CameraSessionOrchestrator,
+    isSelfTimerSoundEnabled: () -> Boolean,
+    playSelfTimerSound: () -> Unit,
+): WifiRemoteController {
     val connector = AndroidWifiRemoteConnector(context.applicationContext)
     val automatic = if (Build.VERSION.SDK_INT >= 29) AutomaticWifiRemoteConnector(
         orchestrator::prepareCameraWifi,
@@ -29,7 +34,8 @@ fun createAndroidWifiRemoteController(context: Context, scope: CoroutineScope,
             try { delegate.open(id, sessionScope, phase) }
             catch (_: SecurityException) { throw WifiRemoteConnectException(WifiRemoteFailure.NetworkPermissionDenied) }
         }
-        }, manualSetup
+        }, manualSetup,
+        selfTimerSound = AndroidSelfTimerSoundPlayer(isSelfTimerSoundEnabled, playSelfTimerSound)
     )
 }
 

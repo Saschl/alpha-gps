@@ -11,6 +11,7 @@ import com.sasch.cameragps.sharednew.database.LogDatabase
 import com.sasch.cameragps.sharednew.database.devices.CameraDeviceDAO
 import com.sasch.cameragps.sharednew.database.getDatabaseBuilder
 import com.sasch.cameragps.sharednew.remote.wifi.createAndroidWifiRemoteController
+import com.saschl.cameragps.notification.NotificationSoundPlayer
 import com.saschl.cameragps.service.location.createLocationSource
 import com.saschl.cameragps.service.transport.AndroidBleTransport
 import com.saschl.cameragps.utils.PreferencesManager
@@ -66,8 +67,15 @@ class AppServices(context: Context) {
      * with the same device clears the source and re-arms the dialog.
      */
     private val _pairingFailedDevice = MutableStateFlow<String?>(null)
+    private val notificationSoundPlayer = NotificationSoundPlayer(appContext)
     val wifiRemote = if (appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)) {
-        createAndroidWifiRemoteController(appContext, scope, orchestrator)
+        createAndroidWifiRemoteController(
+            appContext, scope, orchestrator,
+            isSelfTimerSoundEnabled = {
+                PreferencesManager.isSelfTimerSoundEnabled(appContext)
+            },
+            playSelfTimerSound = { notificationSoundPlayer.play() },
+        )
     } else null
     val pairingFailedDevice: StateFlow<String?> = _pairingFailedDevice
 

@@ -9,10 +9,12 @@
 /* Begin PBXBuildFile section */
 		2B2597FC2F7146300006B4E3 /* StoreKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2B2597FB2F7146300006B4E3 /* StoreKit.framework */; };
 		2BAB7506304CDA98002DE729 /* Sentry-Dynamic in Frameworks */ = {isa = PBXBuildFile; productRef = 2BAB7505304CDA98002DE729 /* Sentry-Dynamic */; };
+		C0FFEE022F7146300006B4E3 /* notification_beep.wav in Resources */ = {isa = PBXBuildFile; fileRef = C0FFEE012F7146300006B4E3 /* notification_beep.wav */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		2B2597FB2F7146300006B4E3 /* StoreKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKit.framework; path = System/Library/Frameworks/StoreKit.framework; sourceTree = SDKROOT; };
+		C0FFEE012F7146300006B4E3 /* notification_beep.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = notification_beep.wav; path = ../resources/raw/notification_beep.wav; sourceTree = "<group>"; };
 		2BE082CC2F6824510077F638 /* alphagps.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = alphagps.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -62,6 +64,7 @@
 			isa = PBXGroup;
 			children = (
 				2BE082CE2F6824510077F638 /* alphagps */,
+				C0FFEE012F7146300006B4E3 /* notification_beep.wav */,
 				2B2597FA2F7146300006B4E3 /* Frameworks */,
 				2BE082CD2F6824510077F638 /* Products */,
 			);
@@ -145,6 +148,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C0FFEE022F7146300006B4E3 /* notification_beep.wav in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

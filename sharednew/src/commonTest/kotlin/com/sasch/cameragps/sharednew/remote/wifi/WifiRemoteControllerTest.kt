@@ -11,6 +11,7 @@ import com.sasch.cameragps.sharednew.bluetooth.session.CameraSessionRegistry
 import com.sasch.cameragps.sharednew.remote.BulbExposure
 import com.sasch.cameragps.sharednew.remote.BulbPhase
 import com.sasch.cameragps.sharednew.remote.BulbTimerState
+import com.sasch.cameragps.sharednew.remote.SelfTimerSoundPlayer
 import com.sasch.cameragps.sharednew.remote.ShutterControls
 import com.sasch.cameragps.sharednew.ui.remote.WifiRemoteViewModel
 import com.sasch.cameragps.sharednew.ui.remote.viewerPhotoPreview
@@ -54,6 +55,13 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
             buffer: IntArray, startX: Int, startY: Int, width: Int,
             height: Int, bufferOffset: Int, stride: Int
         ) = Unit
+    }
+
+    private class Sound : SelfTimerSoundPlayer {
+        var enabled = true
+        var plays = 0
+        override fun isEnabled(): Boolean = enabled
+        override fun play() { plays++ }
     }
 
     private class Connection : WifiRemoteConnection {
@@ -2131,8 +2139,11 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
         val connection = Connection().apply {
             selfTimerCapability = WifiSelfTimerCapability(listOf(2, 5, 10), 5)
         }
-        val controller =
-            WifiRemoteController(backgroundScope, registry, { _, _ -> connection }, {}, {})
+        val sound = Sound()
+        val controller = WifiRemoteController(
+            backgroundScope, registry, { _, _ -> connection }, {}, {},
+            selfTimerSound = sound, selfTimerTimeSource = testScheduler.timeSource
+        )
         controller.connect("camera", "127.0.0.1")
         runCurrent()
         val timer = { registry.get("camera")!!.wifiRemote.selfTimer }
@@ -2146,6 +2157,7 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
         assertEquals(1, connection.captures)
         assertTrue(connection.selfTimerWrites.isEmpty())
         assertEquals(0, timer().countingDown)
+        assertEquals(0, sound.plays)
         controller.closeAndJoin()
     }
 
@@ -2178,6 +2190,44 @@ class WifiRemoteControllerTest : WifiLoggingTest() {
         runCurrent()
         assertEquals(1, connection.captures)
         assertEquals(0, registry.get("camera")!!.wifiRemote.selfTimer.countingDown)
+        controller.closeAndJoin()
+    }
+
+    @Test
+    fun appCountdownSoundFollowsThePreferenceAndStopsOnCancellation() = runTest {
+        val registry = CameraSessionRegistry()
+        val connection = Connection()
+        val sound = Sound()
+        val controller = WifiRemoteController(
+            backgroundScope, registry, { _, _ -> connection }, {}, {},
+            selfTimerSound = sound, selfTimerTimeSource = testScheduler.timeSource
+        )
+        controller.connect("camera", "127.0.0.1")
+        runCurrent()
+        controller.selectSelfTimer("camera", 3)
+        runCurrent()
+        assertTrue(controller.capture("camera"))
+        runCurrent()
+        assertEquals(1, sound.plays)
+        advanceTimeBy(200)
+        runCurrent()
+        assertEquals(1, sound.plays)
+
+        sound.enabled = false
+        advanceTimeBy(800)
+        runCurrent()
+        assertEquals(1, sound.plays)
+        sound.enabled = true
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(3, sound.plays)
+
+        controller.stopSelfTimer("camera")
+        runCurrent()
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(3, sound.plays)
+        assertEquals(0, connection.captures)
         controller.closeAndJoin()
     }
 

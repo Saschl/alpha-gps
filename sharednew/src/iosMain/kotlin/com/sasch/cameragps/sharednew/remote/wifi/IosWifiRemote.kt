@@ -1,5 +1,6 @@
 package com.sasch.cameragps.sharednew.remote.wifi
 
+import com.sasch.cameragps.sharednew.IosAppPreferences
 import com.sasch.cameragps.sharednew.bluetooth.session.CameraSessionOrchestrator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -16,7 +17,8 @@ internal fun createIosWifiRemoteController(
         { _: Unit, host, sessionScope -> connector.open(host, sessionScope) },
     )
     return WifiRemoteController(scope, orchestrator.registry, connector,
-        orchestrator::claimWifiControls, orchestrator::releaseWifiControls, automatic)
+        orchestrator::claimWifiControls, orchestrator::releaseWifiControls, automatic,
+        selfTimerSound = IosSelfTimerSoundPlayer(IosAppPreferences::isSelfTimerSoundEnabled))
 }
 
 private class IosWifiRemoteConnector : WifiRemoteConnector {

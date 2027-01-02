@@ -48,6 +48,9 @@ fun AndroidWifiRemoteScreen(identifier: String, controller: WifiRemoteController
     }
     var pendingHost by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingAutomatic by rememberSaveable { mutableStateOf(false) }
+    var selfTimerSoundEnabled by remember {
+        mutableStateOf(PreferencesManager.isSelfTimerSoundEnabled(context))
+    }
     fun startCameraSetup() {
         if (controller.supportsAutomaticConnection) controller.connectAutomatically(identifier)
         else controller.prepareManualConnection(identifier)
@@ -135,7 +138,14 @@ fun AndroidWifiRemoteScreen(identifier: String, controller: WifiRemoteController
                 storagePermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
             } else controller.downloadPhotos(identifier, downloads)
         },
-        onWifiSettings = { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }, onClose = close)
+        selfTimerSoundEnabled = selfTimerSoundEnabled,
+        onSelfTimerSoundEnabledChange = { enabled ->
+            selfTimerSoundEnabled = enabled
+            PreferencesManager.setSelfTimerSoundEnabled(context, enabled)
+        },
+        onWifiSettings = { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) },
+        onClose = close,
+    )
 }
 
 @Composable

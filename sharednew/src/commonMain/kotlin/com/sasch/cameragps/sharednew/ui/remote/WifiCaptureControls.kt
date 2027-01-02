@@ -37,6 +37,8 @@ import cameragps.sharednew.generated.resources.self_timer_label
 import cameragps.sharednew.generated.resources.self_timer_off_note
 import cameragps.sharednew.generated.resources.self_timer_options
 import cameragps.sharednew.generated.resources.self_timer_set
+import cameragps.sharednew.generated.resources.self_timer_sound_description
+import cameragps.sharednew.generated.resources.self_timer_sound_title
 import cameragps.sharednew.generated.resources.self_timer_stop
 import cameragps.sharednew.generated.resources.self_timer_title
 import cameragps.sharednew.generated.resources.wifi_remote_capture
@@ -55,6 +57,7 @@ import com.sasch.cameragps.sharednew.remote.bulbDurationSeconds
 import com.sasch.cameragps.sharednew.remote.selfTimerDurationSeconds
 import com.sasch.cameragps.sharednew.remote.wifi.WifiCaptureStatus
 import com.sasch.cameragps.sharednew.remote.wifi.WifiRemoteState
+import com.sasch.cameragps.sharednew.ui.settings.SharedToggleRow
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -66,6 +69,8 @@ fun WifiCaptureControls(
     onBrowsePhotos: () -> Unit,
     modifier: Modifier = Modifier,
     timer: SelfTimerControls? = null,
+    selfTimerSoundEnabled: Boolean = true,
+    onSelfTimerSoundEnabledChange: (Boolean) -> Unit = {},
 ) {
     var showTimer by rememberSaveable(identifier) { mutableStateOf(false) }
     var duration by rememberSaveable(identifier) { mutableStateOf("60") }
@@ -119,6 +124,13 @@ fun WifiCaptureControls(
                         else -> Res.string.wifi_remote_capture
                     }
                 )
+            )
+        }
+        if (countingDown) {
+            SharedToggleRow(
+                title = stringResource(Res.string.self_timer_sound_title),
+                checked = selfTimerSoundEnabled,
+                onCheckedChange = onSelfTimerSoundEnabledChange,
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -187,6 +199,14 @@ fun WifiCaptureControls(
                     ),
                     style = MaterialTheme.typography.bodySmall
                 )
+                if (requestedDelay > 0) {
+                    SharedToggleRow(
+                        title = stringResource(Res.string.self_timer_sound_title),
+                        description = stringResource(Res.string.self_timer_sound_description),
+                        checked = selfTimerSoundEnabled,
+                        onCheckedChange = onSelfTimerSoundEnabledChange,
+                    )
+                }
                 if (state.selfTimer.cameraSeconds.isNotEmpty()) Text(
                     stringResource(
                         Res.string.self_timer_options, state.selfTimer.cameraSeconds.joinToString(", ")

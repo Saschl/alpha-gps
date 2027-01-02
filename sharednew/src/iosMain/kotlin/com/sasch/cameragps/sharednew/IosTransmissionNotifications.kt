@@ -186,7 +186,7 @@ internal class IosTransmissionNotifications(
                 )
             )
             setInterruptionLevel(UNNotificationInterruptionLevel.UNNotificationInterruptionLevelActive)
-            setSound(UNNotificationSound.defaultSound)
+            setSound(UNNotificationSound.soundNamed(IosNotificationSound.FILE_NAME))
         }
         // Resources are loaded asynchronously. Skip a superseded count before posting.
         if (coordinator?.visibleCameraCount?.value != cameraCount) return

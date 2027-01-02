@@ -515,6 +515,8 @@
     <string name="self_timer_off_note">Off: the camera shoots as soon as you press the shutter.</string>
     <string name="self_timer_camera_note">The camera runs its own %1$d-second self timer, so the shutter fires right away.</string>
     <string name="self_timer_app_note">This app counts %1$d seconds down and then tells the camera to shoot.</string>
+    <string name="self_timer_sound_title">Countdown sound</string>
+    <string name="self_timer_sound_description">Play a short beep each second, with double-time beeps during the final 2 seconds of a phone-owned countdown.</string>
     <string name="self_timer_options">The camera offers: %1$s</string>
     <string name="wifi_remote_hold_hint">Tap to shoot. Hold for Bulb; release to stop. Camera must be set to BULB.</string>
     <string name="wifi_remote_photos">Photos</string>

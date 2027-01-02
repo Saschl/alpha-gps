@@ -27,6 +27,7 @@ object PreferencesManager {
     private const val KEY_IGNORE_PERMISSIONS = "ignore_permissions"
     private const val KEY_LOCATION_PROVIDER = "location_provider"
     private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
+    private const val KEY_SELF_TIMER_SOUND_ENABLED = "self_timer_sound_enabled"
     private const val KEY_TRANSMISSION_EVENT_SOUNDS_ENABLED = "transmission_event_sounds_enabled"
     private const val KEY_SOUND_LOCATION_ACQUIRED = "sound_location_acquired"
     private const val KEY_SOUND_LOCATION_INVALID = "sound_location_invalid"
@@ -237,6 +238,15 @@ object PreferencesManager {
     fun setHapticsEnabled(context: Context, enabled: Boolean) {
         getPreferences(context).edit {
             putBoolean(KEY_HAPTICS_ENABLED, enabled)
+        }
+    }
+
+    fun isSelfTimerSoundEnabled(context: Context): Boolean =
+        getPreferences(context).getBoolean(KEY_SELF_TIMER_SOUND_ENABLED, true)
+
+    fun setSelfTimerSoundEnabled(context: Context, enabled: Boolean) {
+        getPreferences(context).edit {
+            putBoolean(KEY_SELF_TIMER_SOUND_ENABLED, enabled)
         }
     }
 

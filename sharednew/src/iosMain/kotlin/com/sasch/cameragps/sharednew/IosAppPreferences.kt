@@ -13,6 +13,7 @@ internal object IosAppPreferences {
     private const val keyAutoScanEnabled = "ios.autoScanEnabled"
     private const val keyTransmissionNotifications = "ios.transmissionNotifications"
     private const val keyHapticsEnabled = "ios.hapticsEnabled"
+    private const val keySelfTimerSoundEnabled = "ios.selfTimerSoundEnabled"
     private const val keyDonationHintLastShown = "ios.donationHintLastShown"
     private const val keyDonationHintShownTimes = "ios.donationHintShownTimes"
     private const val keyForceDonationDialogOnNextStart = "ios.forceDonationDialogOnNextStart"
@@ -90,6 +91,14 @@ internal object IosAppPreferences {
 
     fun setHapticsEnabled(enabled: Boolean) {
         defaults.setBool(enabled, forKey = keyHapticsEnabled)
+    }
+
+    fun isSelfTimerSoundEnabled(): Boolean = defaults.objectForKey(keySelfTimerSoundEnabled)?.let {
+        defaults.boolForKey(keySelfTimerSoundEnabled)
+    } ?: true
+
+    fun setSelfTimerSoundEnabled(enabled: Boolean) {
+        defaults.setBool(enabled, forKey = keySelfTimerSoundEnabled)
     }
 
     fun isTransmissionNotificationsEnabled(): Boolean =

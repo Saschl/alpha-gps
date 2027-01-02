@@ -4,7 +4,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cameragps.sharednew.generated.resources.Res
 import cameragps.sharednew.generated.resources.wifi_remote_ios_opening
@@ -29,6 +32,9 @@ internal fun IosWifiRemoteScreen(identifier: String, onClose: () -> Unit) {
     val owner by controller.owner.collectAsState()
     val model = viewModel(key = "wifi-remote-${identifier.uppercase()}") {
         WifiRemoteViewModel(identifier.uppercase(), controller)
+    }
+    var selfTimerSoundEnabled by remember {
+        mutableStateOf(IosAppPreferences.isSelfTimerSoundEnabled())
     }
     DisposableEffect(identifier) {
         logIosLifecycle("Wi-Fi remote screen attached")
@@ -66,6 +72,11 @@ internal fun IosWifiRemoteScreen(identifier: String, onClose: () -> Unit) {
                         controller.downloadPhotos(identifier, downloads)
                 } else controller.imageStoragePermissionDenied(identifier)
             }
+        },
+        selfTimerSoundEnabled = selfTimerSoundEnabled,
+        onSelfTimerSoundEnabledChange = { enabled ->
+            selfTimerSoundEnabled = enabled
+            IosAppPreferences.setSelfTimerSoundEnabled(enabled)
         },
         onClose = {
             logIosLifecycle("Wi-Fi remote screen closed by user -> Wi-Fi disconnect requested")

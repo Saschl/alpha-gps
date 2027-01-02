@@ -6,15 +6,18 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import com.sasch.cameragps.sharednew.remote.BulbPhase
 import com.sasch.cameragps.sharednew.remote.BulbTimerState
+import com.sasch.cameragps.sharednew.remote.SelfTimerControls
 import com.sasch.cameragps.sharednew.remote.ShutterControls
 import com.sasch.cameragps.sharednew.remote.wifi.WifiCaptureStatus
 import com.sasch.cameragps.sharednew.remote.wifi.WifiRemotePhase
 import com.sasch.cameragps.sharednew.remote.wifi.WifiRemoteState
+import com.sasch.cameragps.sharednew.remote.wifi.WifiSelfTimerState
 import com.sasch.cameragps.sharednew.ui.remote.WifiCaptureControls
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -51,6 +54,11 @@ class WifiCaptureControlsTest {
         }
 
         override fun stopBulbTimer(identifier: String) { stops++ }
+    }
+
+    private val timer = object : SelfTimerControls {
+        override fun selectSelfTimer(identifier: String, seconds: Int) = Unit
+        override fun stopSelfTimer(identifier: String) = Unit
     }
 
     private fun show() {
@@ -124,6 +132,58 @@ class WifiCaptureControlsTest {
         }
         compose.onNodeWithText("Exposure seconds (1–3600)").performTextReplacement("3600")
         compose.onNodeWithText("Start exposure").assertIsEnabled()
+    }
+
+    @Test
+    fun soundToggleIsAvailableForPositiveDelaysAndCanBeChanged() {
+        val soundEnabled = mutableStateOf(true)
+        state.value = state.value.copy(
+            selfTimer = WifiSelfTimerState(cameraSeconds = listOf(5))
+        )
+        compose.setContent {
+            MaterialTheme {
+                WifiCaptureControls(
+                    identifier = "camera", state = state.value, bulb = bulb.value,
+                    shutter = shutter,
+                    onBrowsePhotos = {},
+                    timer = timer,
+                    selfTimerSoundEnabled = soundEnabled.value,
+                    onSelfTimerSoundEnabledChange = { soundEnabled.value = it },
+                )
+            }
+        }
+        compose.onNodeWithText("Self-timer").performClick()
+        val duration = compose.onNodeWithText("Delay seconds (0–600)")
+        duration.performTextReplacement("5")
+        compose.onNodeWithText("Countdown sound").assertIsDisplayed()
+        duration.performTextReplacement("7")
+        compose.onNodeWithText("Countdown sound").assertIsDisplayed()
+        compose.onNode(isToggleable()).performClick()
+        compose.runOnIdle { assertEquals(false, soundEnabled.value) }
+    }
+
+    @Test
+    fun soundToggleRemainsAvailableDuringAppCountdown() {
+        val soundEnabled = mutableStateOf(true)
+        state.value = state.value.copy(
+            capture = WifiCaptureStatus.Shooting,
+            selfTimer = WifiSelfTimerState(seconds = 7, countingDown = 7),
+        )
+        compose.setContent {
+            MaterialTheme {
+                WifiCaptureControls(
+                    identifier = "camera", state = state.value, bulb = bulb.value,
+                    shutter = shutter,
+                    onBrowsePhotos = {},
+                    timer = timer,
+                    selfTimerSoundEnabled = soundEnabled.value,
+                    onSelfTimerSoundEnabledChange = { soundEnabled.value = it },
+                )
+            }
+        }
+        compose.onNodeWithText("Countdown sound").assertIsDisplayed()
+        compose.onNode(isToggleable()).performClick()
+        compose.runOnIdle { assertEquals(false, soundEnabled.value) }
     }
 
     @Test

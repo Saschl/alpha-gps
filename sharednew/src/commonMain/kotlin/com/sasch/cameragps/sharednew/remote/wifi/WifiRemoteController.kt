@@ -9,6 +9,7 @@ import com.sasch.cameragps.sharednew.remote.BulbExposure
 import com.sasch.cameragps.sharednew.remote.BulbPhase
 import com.sasch.cameragps.sharednew.remote.SelfTimerControls
 import com.sasch.cameragps.sharednew.remote.SelfTimerDelay
+import com.sasch.cameragps.sharednew.remote.SelfTimerSoundPlayer
 import com.sasch.cameragps.sharednew.remote.ShutterControls
 import com.sasch.cameragps.sharednew.remote.bulbDurationSeconds
 import com.sasch.cameragps.sharednew.remote.selfTimerDurationSeconds
@@ -36,6 +37,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 private val previewRetryDelays = listOf(
     500.milliseconds, 1.seconds, 2.seconds, 4.seconds, 8.seconds, 15.seconds, 30.seconds
@@ -126,6 +128,8 @@ class WifiRemoteController internal constructor(
     private val releaseControls: (String) -> Unit,
     private val automaticConnector: WifiAutomaticConnector? = null,
     private val manualSetupConnector: WifiManualSetupConnector? = null,
+    private val selfTimerSound: SelfTimerSoundPlayer? = null,
+    private val selfTimerTimeSource: TimeSource = TimeSource.Monotonic,
 ) : ShutterControls, SelfTimerControls {
     private val log = logging()
     private var attempt = 0
@@ -267,6 +271,16 @@ class WifiRemoteController internal constructor(
                 SelfTimerDelay(
                     seconds = it.seconds,
                     publish = { left: Int -> publishCountdown(id, left) },
+                    timeSource = selfTimerTimeSource,
+                    onTick = {
+                        try {
+                            selfTimerSound?.let { sound ->
+                                if (sound.isEnabled()) sound.play()
+                            }
+                        } catch (error: Exception) {
+                            log.w(error) { "Wi-Fi self-timer sound failed" }
+                        }
+                    },
                 )
             }
         registry.updateWifiRemote(

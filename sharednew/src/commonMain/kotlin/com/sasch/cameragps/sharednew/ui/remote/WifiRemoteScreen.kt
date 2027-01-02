@@ -226,7 +226,9 @@ fun WifiRemoteScreen(viewModel: WifiRemoteViewModel, onConnect: (String) -> Unit
                      onAppSettings: (() -> Unit)? = null,
                      onDownloadPhotos: (List<WifiPhotoDownload>) -> Unit = { downloads ->
                          viewModel.controller.downloadPhotos(viewModel.identifier, downloads)
-                     }
+                     },
+                     selfTimerSoundEnabled: Boolean = true,
+                     onSelfTimerSoundEnabledChange: (Boolean) -> Unit = {},
 ) {
     var noticeAcknowledged by remember { mutableStateOf(isExperimentalNoticeAcknowledged()) }
     if (!noticeAcknowledged) {
@@ -435,6 +437,8 @@ fun WifiRemoteScreen(viewModel: WifiRemoteViewModel, onConnect: (String) -> Unit
                         shutter = controller,
                         onBrowsePhotos = { controller.browsePhotos(id) },
                         timer = controller,
+                        selfTimerSoundEnabled = selfTimerSoundEnabled,
+                        onSelfTimerSoundEnabledChange = onSelfTimerSoundEnabledChange,
                     )
                     if (busy && !ready) OutlinedButton(
                         onClick = { controller.disconnect(id) },
