@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 
 internal data class PtpIpEvent(val code: Int, val transactionId: Long, val parameters: List<Long>) {
     val isCaptureComplete: Boolean get() = code == 0x400d || code == 0xc206
@@ -72,10 +73,10 @@ internal class PtpIpEventMonitor(
         }
     }
 
-    // Allow a 30-second shutter speed plus five seconds for camera confirmation.
-    suspend fun awaitCapture(timeoutMs: Long = 35_000): Boolean {
+    // Allow two 30-second exposures (Long Exposure NR) plus five seconds for confirmation.
+    suspend fun awaitCapture(timeoutMs: Long = 65_000): Boolean {
         if (closed.value) return false
-        val result = withTimeoutOrNull(timeoutMs) {
+        val result = withTimeoutOrNull(timeoutMs.milliseconds) {
             events.first { it is PtpIpEventSignal.Closed ||
                 (it is PtpIpEventSignal.Received && it.event.isCaptureComplete) }
         }
@@ -85,7 +86,7 @@ internal class PtpIpEventMonitor(
     suspend fun awaitControlResult(controlCode: Int, timeoutMs: Long): Long? {
         if (closed.value) return null
         val packed = (0x9207L shl 16) or controlCode.toLong()
-        val result = withTimeoutOrNull(timeoutMs) {
+        val result = withTimeoutOrNull(timeoutMs.milliseconds) {
             events.first { signal ->
                 signal is PtpIpEventSignal.Closed || (signal is PtpIpEventSignal.Received &&
                     signal.event.code == 0xc222 && signal.event.parameters.size >= 2 &&

@@ -44,25 +44,71 @@ class SonyPtpShutterTest : WifiLoggingTest() {
         deviceInfo = PtpDeviceInfo(setOf(SonyPtpOperation.SDIO_CONTROL_DEVICE, 0x9209)),
     )
 
-    private fun Transport.meter(id: Int, indication: Int, mode: Int = 2) {
+    private fun Transport.meter(
+        id: Int,
+        indication: Int,
+        mode: Int = 2,
+        speed: Int = 0x10064,
+    ) {
         fun number(value: Int, size: Int) = ByteArray(size) { (value ushr (8 * it)).toByte() }
         fun property(code: Int, value: Int) = number(code, 2) + byteArrayOf(6, 0, 0, 1) +
                 ByteArray(4) + number(value, 4) + byteArrayOf(0)
 
         val data = byteArrayOf(3) + ByteArray(7) + property(0x500a, mode) +
-                property(0xd213, indication) + property(0xd20d, 0x10064)
+                property(0xd213, indication) + property(0xd20d, speed)
         replies.trySend(PtpIpOperations.startData(id, data.size))
         replies.trySend(PtpIpOperations.endData(id, data))
         response(id)
     }
 
     @Test
-    fun shutterSpeedAllowsProcessingAndKeepsUnknownOrBulbFallback() {
-        fun timeout(raw: Long?) = SonyCaptureReading(speed = raw).confirmationMs(35_000)
-        assertEquals(5010L, timeout(0x10064))
-        assertEquals(7000L, timeout((20L shl 16) or 10))
-        assertEquals(35000L, timeout((300L shl 16) or 10))
-        for (raw in listOf(null, 0L, 0x10000L, 0xffffffffL)) assertEquals(35000L, timeout(raw))
+    fun shutterSpeedAllowsProcessingAndLongExposureNr() {
+        fun timeout(raw: Long?) = SonyCaptureReading(speed = raw).confirmationMs(99_000)
+        assertEquals(5_010L, timeout(0x10064))
+        assertEquals(5_900L, timeout((9L shl 16) or 10))
+        assertEquals(7_000L, timeout((10L shl 16) or 10))
+        assertEquals(9_000L, timeout((20L shl 16) or 10))
+        assertEquals(21_000L, timeout((80L shl 16) or 10))
+        assertEquals(65_000L, timeout((300L shl 16) or 10))
+        for (raw in listOf(null, 0L, 0x10000L, 0xffffffffL)) assertEquals(99_000L, timeout(raw))
+    }
+
+    @Test
+    fun longExposureNoiseReductionKeepsConfirmationOpenForSecondExposure() = runTest {
+        val transport = Transport()
+        val connection = TestEventConnection()
+        val monitor = PtpIpEventMonitor(connection, backgroundScope)
+        val queue = PtpIpCommandQueue(transport, backgroundScope)
+        val shutter = SonyPtpShutter(queue, meteredCamera(), monitor, halfPressHoldMs = 0)
+        transport.response(1)
+        transport.meter(2, 2, mode = 1, speed = (80 shl 16) or 10)
+        (3..5).forEach(transport::response)
+        var budget: Long? = null
+        val result = async {
+            shutter.captureStill(
+                cameraDelaySeconds = 10,
+                afterExposure = { timeoutMs ->
+                    budget = timeoutMs
+                    true
+                },
+            )
+        }
+        runCurrent()
+        advanceTimeBy(23_000)
+        runCurrent()
+        assertTrue(!result.isCompleted, "The second 8-second exposure is still running")
+        advanceTimeBy(3_000)
+        connection.captured()
+        runCurrent()
+        assertEquals(SonyPtpCaptureResult.CaptureEventObserved, result.await())
+        assertEquals(26_000L, testScheduler.currentTime)
+        assertEquals(31_000L, budget)
+        assertEquals(
+            listOf(2, 2, 1, 1),
+            transport.sent.filter { it.type == 12 }.map { it.body[4].toInt() },
+        )
+        queue.close()
+        monitor.close()
     }
 
     @Test
@@ -131,7 +177,7 @@ class SonyPtpShutterTest : WifiLoggingTest() {
     }
 
     @Test
-    fun ordinaryCaptureAcceptsConfirmationAfterThirtySecondExposure() = runTest {
+    fun ordinaryCaptureAcceptsConfirmationAfterLongExposureNrFallback() = runTest {
         val transport = Transport()
         val eventConnection = TestEventConnection()
         val monitor = PtpIpEventMonitor(eventConnection, backgroundScope)
@@ -139,10 +185,10 @@ class SonyPtpShutterTest : WifiLoggingTest() {
         val shutter = SonyPtpShutter(queue, ready(), monitor, halfPressHoldMs = 0)
         (1..4).forEach(transport::response)
         val result = async { shutter.captureStill() }
-        advanceTimeBy(34_000)
+        advanceTimeBy(64_000)
         eventConnection.captured()
         assertEquals(SonyPtpCaptureResult.CaptureEventObserved, result.await())
-        assertEquals(34_000L, testScheduler.currentTime)
+        assertEquals(64_000L, testScheduler.currentTime)
         queue.close()
         monitor.close()
     }
@@ -501,7 +547,7 @@ class SonyPtpShutterTest : WifiLoggingTest() {
 
     @Test
     fun postExposureBudgetIncludesExposureAndCameraDelay() = runTest {
-        for ((bulbSeconds, expectedBudget) in listOf(null to 45_000L, 30 to 60_000L)) {
+        for ((bulbSeconds, expectedBudget) in listOf(null to 75_000L, 30 to 60_000L)) {
             val transport = Transport()
             val eventConnection = TestEventConnection()
             val monitor = PtpIpEventMonitor(eventConnection, backgroundScope)

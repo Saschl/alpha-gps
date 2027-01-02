@@ -7,6 +7,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
 internal data class SonyCaptureReading(
@@ -28,7 +29,10 @@ internal data class SonyCaptureReading(
         if (denominator == 0L || numerator !in 1L..300L ||
             (numerator != 1L && denominator != 10L)
         ) return fallback
-        return 5_000L + (numerator * 1_000 + denominator - 1) / denominator
+        val exposureMs = (numerator * 1_000 + denominator - 1) / denominator
+        // Long Exposure NR (1s and longer) can add an equal dark-frame exposure.
+        val noiseReductionMs = if (exposureMs >= 1_000L) exposureMs else 0L
+        return 5_000L + exposureMs + noiseReductionMs
     }
 }
 
@@ -69,7 +73,7 @@ internal class SonyCaptureMeter(
             }
             var reading = SonyCaptureReading()
             try {
-                withTimeoutOrNull(2_000L) {
+                withTimeoutOrNull(2_000L.milliseconds) {
                     reading = read() ?: return@withTimeoutOrNull
                     // Only AF-S has a stable lock. AF-C may track continuously.
                     if (reading.focusMode == 2L && reading.indication == 1L) {

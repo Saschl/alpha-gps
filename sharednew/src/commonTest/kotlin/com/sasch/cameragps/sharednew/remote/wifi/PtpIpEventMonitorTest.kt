@@ -8,9 +8,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlin.test.assertFailsWith
 
 internal class TestEventConnection : PtpIpPacketConnection {
     val packets = Channel<PtpIpPacket>(Channel.UNLIMITED)
@@ -41,10 +41,10 @@ class PtpIpEventMonitorTest : WifiLoggingTest() {
     }
 
     @Test
-    fun missingCaptureConfirmationTimesOutAfterThirtyFiveSeconds() = runTest {
+    fun missingCaptureConfirmationTimesOutAfterSixtyFiveSeconds() = runTest {
         val monitor = PtpIpEventMonitor(TestEventConnection(), backgroundScope)
         assertFalse(monitor.awaitCapture())
-        assertEquals(35_000L, testScheduler.currentTime)
+        assertEquals(65_000L, testScheduler.currentTime)
         monitor.close()
     }
 

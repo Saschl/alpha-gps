@@ -40,8 +40,8 @@ internal class SonyPtpShutter(
     private val capabilities: SonyPtpInitializationResult.Ready,
     private val events: PtpIpEventMonitor? = null,
     private val halfPressHoldMs: Long = 500,
-    /** A 30-second shutter speed plus five seconds for the camera's confirmation. */
-    private val confirmationTimeoutMs: Long = 35_000,
+    /** Two 30-second exposures (Long Exposure NR) plus five seconds for confirmation. */
+    private val confirmationTimeoutMs: Long = 65_000,
 ) {
     init {
         require(halfPressHoldMs in 0..2_000)
